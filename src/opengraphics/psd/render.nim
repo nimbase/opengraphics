@@ -3065,7 +3065,12 @@ proc applyStrokes*(doc: Document, index: int, li: LayerImage,
   for i in countdown(effects.high, 0):
     let e = effects[i]
     if e.kind != ekStroke or not e.common.enabled: continue
-    if e.strokeGradient or e.strokePattern: continue
+    let hasGrad = e.strokeGradient
+    let hasPat = e.strokePattern
+    var tile = none(PatternTile)
+    if hasPat:
+      tile = patternTileNim(doc, e.strokePatName, e.strokePatId)
+      if tile.isNone: continue
     let (inW, outW) =
       case e.strokePosition
       of "InsF": (float64(e.strokeSize), 0.0)
@@ -3112,6 +3117,17 @@ proc applyStrokes*(doc: Document, index: int, li: LayerImage,
     let sr = uint8(clamp(int(round(float64(e.strokeColor[0]))), 0, 255))
     let sg = uint8(clamp(int(round(float64(e.strokeColor[1]))), 0, 255))
     let sb = uint8(clamp(int(round(float64(e.strokeColor[2]))), 0, 255))
+    let rp = effectsReferencePoint(layer)
+    let (pax, pay) =
+      if rp.isSome: (rp.get().x, rp.get().y)
+      else: (float64(r.left), float64(r.top))
+    let gfx0 = float64(r.left) - (outW - 1.0)
+    let gfy0 = float64(r.top) - (outW - 1.0)
+    let gfx1 = float64(r.right) + (outW - 1.0)
+    let gfy1 = float64(r.bottom) + (outW - 1.0)
+    let glay = gradientLayoutNim(e.strokeGradStyle, float64(e.strokeGradAngle),
+      float64(e.strokeGradScale), float64(e.strokeGradOffsetX),
+      float64(e.strokeGradOffsetY), gfx0, gfy0, gfx1, gfy1)
     for y in y0 ..< y1:
       for x in x0 ..< x1:
         let cov = plane[(y - y0) * pw + (x - x0)]
@@ -3124,12 +3140,39 @@ proc applyStrokes*(doc: Document, index: int, li: LayerImage,
           let bpx = base.img.getPixel(x - int(base.rect.left),
             y - int(base.rect.top))
           if bpx.a == 0: continue
+        var cr = sr
+        var cg = sg
+        var cb = sb
+        var ga = 1.0
+        if hasGrad:
+          let gx = float64(x) + 0.5
+          let gy = float64(y) + 0.5
+          let t = gradientTNim(e.strokeGradStyle, glay.angle, glay.scale,
+            e.strokeGradReverse, glay.ox, glay.oy,
+            gfx0, gfy0, gfx1, gfy1, gx, gy)
+          let rgb =
+            if e.strokeGradStops.len == 0:
+              [t * 255.0, t * 255.0, t * 255.0]
+            else:
+              sampleStopsNim(e.strokeGradStops, t)
+          ga = sampleOpacityNim(e.strokeGradOpacity, t)
+          cr = uint8(clamp(int(round(rgb[0])), 0, 255))
+          cg = uint8(clamp(int(round(rgb[1])), 0, 255))
+          cb = uint8(clamp(int(round(rgb[2])), 0, 255))
+        elif hasPat:
+          let s = tileSampleAreaNim(tile.get(), pax, pay,
+            float64(e.strokePatScale), 0.0, float64(x) + 0.5, float64(y) + 0.5)
+          ga = s[3]
+          if ga <= 0.0: continue
+          cr = uint8(clamp(int(round(s[0] * 255.0)), 0, 255))
+          cg = uint8(clamp(int(round(s[1] * 255.0)), 0, 255))
+          cb = uint8(clamp(int(round(s[2] * 255.0)), 0, 255))
         if dissolve and not dissolveKeeps(x, y, opacity): continue
-        let o = clamp(int(round(cov * float64(op) * float64(opacity) / 255.0)),
-          0, 255)
+        let o = clamp(int(round(cov * ga * float64(op) * float64(opacity) /
+          255.0)), 0, 255)
         if o <= 0: continue
         var dp = canvas.getPixel(x, y)
-        var src = Rgba(r: sr, g: sg, b: sb, a: 255)
+        var src = Rgba(r: cr, g: cg, b: cb, a: 255)
         compositeOver(dp, src, smode, o, 255)
         canvas.setPixel(x, y, dp)
 

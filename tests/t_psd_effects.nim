@@ -231,7 +231,7 @@ suite "effects: lfx2 descriptor":
     check e.strokePosition == "Outs"
     check e.strokeColor == [0.0f32, 0.0f32, 0.0f32]
 
-  test "stroke gradient and pattern paint flag as unpainted":
+  test "stroke gradient and pattern paint flag their kinds":
     var fr = newDescriptor("FrFX")
     discard fr.add("enab", boolValue(true))
     discard fr.add("PntT", enumValue("FrFl", "GrFl"))
@@ -478,6 +478,51 @@ suite "effects: lfx2 descriptor":
     check e.glowStops.len == 2
     check e.glowStops[0].r == 255.0f32
     check e.glowStops[1].b == 255.0f32
+
+  test "stroke gradient parses stops and layout":
+    var stop = newDescriptor("Clrt")
+    var clr = newDescriptor("RGBC")
+    discard clr.add("Rd  ", doubleValue(10.0))
+    discard clr.add("Grn ", doubleValue(20.0))
+    discard clr.add("Bl  ", doubleValue(30.0))
+    discard stop.add("Clr ", descriptorValue(clr))
+    discard stop.add("Lctn", intValue(0))
+    var grad = newDescriptor("Grdn")
+    discard grad.add("Clrt", listValue(@[descriptorValue(stop)]))
+    var fr = newDescriptor("FrFX")
+    discard fr.add("enab", boolValue(true))
+    discard fr.add("PntT", enumValue("FrFl", "GrFl"))
+    discard fr.add("Grad", descriptorValue(grad))
+    discard fr.add("Angl", unitFloatValue("#Ang", 30.0))
+    discard fr.add("Rvrs", boolValue(true))
+    var d = newDescriptor("null")
+    discard d.add("FrFX", descriptorValue(fr))
+    let e = parseLfx2(lfx2Payload(d)).get().effects[0]
+    check e.kind == ekStroke
+    check e.strokeGradient
+    check not e.strokePattern
+    check e.strokeGradStops.len == 1
+    check e.strokeGradStops[0].r == 10.0f32
+    check e.strokeGradAngle == 30.0f32
+    check e.strokeGradReverse
+    check e.strokeGradScale == 1.0f32
+
+  test "stroke pattern parses its reference":
+    var ptrn = newDescriptor("Ptrn")
+    discard ptrn.add("Nm  ", textValue("Tiles"))
+    discard ptrn.add("Idnt", textValue("tile-9"))
+    var fr = newDescriptor("FrFX")
+    discard fr.add("enab", boolValue(true))
+    discard fr.add("Ptrn", descriptorValue(ptrn))
+    discard fr.add("Scl ", unitFloatValue("#Prc", 25.0))
+    var d = newDescriptor("null")
+    discard d.add("FrFX", descriptorValue(fr))
+    let e = parseLfx2(lfx2Payload(d)).get().effects[0]
+    check not e.strokeGradient
+    check e.strokePattern
+    check e.strokePatName == "Tiles"
+    check e.strokePatId == "tile-9"
+    check abs(e.strokePatScale - 0.25f32) < 1e-6
 
   test "short payload stays none, not a crash":
     check parseLfx2(Span(src: newStringSource("\x00\x01"),

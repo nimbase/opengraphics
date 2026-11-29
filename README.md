@@ -193,8 +193,8 @@ compositor catching up with the model, plus write-side authoring.
 - [ ] Layer effects composited per effect (live: drop/inner shadow, outer/inner
   glow (softer and precise, solid and gradient), color overlay, gradient
   overlay, pattern overlay, satin, bevel (all styles and techniques),
-  stroke (solid paint); gradient and pattern stroke paint, gloss and shape
-  contours, texture, custom contours and noise stay unpainted)
+  stroke (solid, gradient and pattern paint); gloss and shape contours,
+  texture, custom contours and noise stay unpainted)
 - [x] Adjustment layers applied as live adjustments instead of transparent layers
   (live: invert, threshold, posterize, levels, brightness/contrast legacy and
   modern, curves, exposure, channel mixer, black & white, photo filter,

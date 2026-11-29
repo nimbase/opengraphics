@@ -566,7 +566,9 @@ test "disabled inner shadow paints nothing":
 
 proc strokeFx(size: float64, pos, blend: string, color: array[3, float64],
     opacity = 100.0, gradient = false, pattern = false,
-    enabled = true): seq[byte] =
+    enabled = true, angle = 90.0,
+    gstops: seq[tuple[pos: float64, r, g, b: float64]] = @[],
+    patName = "", patId = "", patScale = 1.0): seq[byte] =
   var fr = newDescriptor("FrFX")
   discard fr.add("enab", boolValue(enabled))
   discard fr.add("Md  ", enumValue("BlnM", blend))
@@ -575,10 +577,15 @@ proc strokeFx(size: float64, pos, blend: string, color: array[3, float64],
   discard fr.add("Styl", enumValue("Styl", pos))
   if gradient:
     discard fr.add("PntT", enumValue("FrFl", "GrFl"))
-    discard fr.add("Grad", descriptorValue(newDescriptor("Grad")))
+    discard fr.add("Grad", descriptorValue(gradDesc(gstops)))
+    discard fr.add("Angl", unitFloatValue("#Ang", angle))
   elif pattern:
     discard fr.add("PntT", enumValue("FrFl", "Ptrn"))
-    discard fr.add("Ptrn", descriptorValue(newDescriptor("Ptrn")))
+    var ptrn = newDescriptor("Ptrn")
+    discard ptrn.add("Nm  ", textValue(patName))
+    discard ptrn.add("Idnt", textValue(patId))
+    discard fr.add("Ptrn", descriptorValue(ptrn))
+    discard fr.add("Scl ", unitFloatValue("#Prc", patScale * 100.0))
   else:
     discard fr.add("PntT", enumValue("FrFl", "SClr"))
   var clr = newDescriptor("RGBC")
@@ -623,18 +630,6 @@ test "center stroke straddles the edge":
   check img.getPixel(3, 3) == Rgba(r: 0, g: 0, b: 0, a: 255)
   check img.getPixel(2, 2) == Rgba(r: 0, g: 0, b: 0, a: 255)
   check img.getPixel(1, 1).a == 0
-
-test "gradient stroke stays unpainted":
-  let fx = strokeFx(2, "Outs", "Nrml", [0.0, 0, 0], gradient = true)
-  let doc = docOfFx(@[pxLayer("blk", 3, 3, 4, 4, 0, 0, 0,
-    extra = @[("lfx2", fx)])], 7, 7)
-  check renderDocument(doc).getPixel(1, 1).a == 0
-
-test "pattern stroke stays unpainted":
-  let fx = strokeFx(2, "Outs", "Nrml", [0.0, 0, 0], pattern = true)
-  let doc = docOfFx(@[pxLayer("blk", 3, 3, 4, 4, 0, 0, 0,
-    extra = @[("lfx2", fx)])], 7, 7)
-  check renderDocument(doc).getPixel(1, 1).a == 0
 
 test "disabled stroke paints nothing":
   var fr = newDescriptor("FrFX")
@@ -1125,3 +1120,35 @@ test "precise inner glow center source inverts":
   let img = renderDocument(doc)
   check img.getPixel(1, 4) == Rgba(r: 191, g: 191, b: 191, a: 255)
   check img.getPixel(4, 4) == Rgba(r: 0, g: 0, b: 0, a: 255)
+
+# --- gradient and pattern strokes -------------------------------------------------
+
+test "gradient stroke runs black to white":
+  let bw = @[(0.0, 0.0, 0.0, 0.0), (1.0, 255.0, 255.0, 255.0)]
+  let fx = strokeFx(2, "Outs", "Nrml", [0.0, 0, 0], gradient = true,
+    angle = 0.0, gstops = bw)
+  let doc = docOfFx(@[pxLayer("blk", 3, 3, 4, 4, 0, 0, 0,
+    extra = @[("lfx2", fx)])], 7, 7)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 3) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(4, 3) == Rgba(r: 170, g: 170, b: 170, a: 255)
+  check img.getPixel(5, 3) == Rgba(r: 255, g: 255, b: 255, a: 255)
+  check img.getPixel(0, 3).a == 0
+
+test "pattern stroke tiles red blue red":
+  let fx = strokeFx(2, "Outs", "Nrml", [0.0, 0, 0], pattern = true,
+    patName = "rb", patId = "rb-id")
+  let doc = docWithPattern(@[pxLayer("blk", 3, 3, 4, 4, 0, 0, 0,
+    extra = @[("lfx2", fx)])], 7, 7)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 3) == Rgba(r: 255, g: 0, b: 0, a: 255)
+  check img.getPixel(2, 3) == Rgba(r: 0, g: 0, b: 255, a: 255)
+  check img.getPixel(4, 3) == Rgba(r: 0, g: 0, b: 255, a: 255)
+  check img.getPixel(5, 3) == Rgba(r: 255, g: 0, b: 0, a: 255)
+
+test "missing pattern stroke paints nothing":
+  let fx = strokeFx(2, "Outs", "Nrml", [0.0, 0, 0], pattern = true,
+    patName = "nope", patId = "nope-id")
+  let doc = docWithPattern(@[pxLayer("blk", 3, 3, 4, 4, 0, 0, 0,
+    extra = @[("lfx2", fx)])], 7, 7)
+  check renderDocument(doc).getPixel(1, 3).a == 0

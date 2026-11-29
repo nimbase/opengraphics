@@ -83,8 +83,20 @@ type
       strokeSize*: float32 ## `Sz  ` in px, default 3
       strokePosition*: string ## "Outs", "InsF" or "CtrF" (`Styl`, default outside)
       strokeColor*: array[3, float32] ## 0..255 RGB (`Clr `, black when absent)
-      strokeGradient*: bool ## `Grad` paint present; gradient strokes stay unpainted
-      strokePattern*: bool ## `Ptrn` paint present; pattern strokes stay unpainted
+      strokeGradient*: bool ## gradient paint present (`PntT GrFl` or `Grad`)
+      strokePattern*: bool ## pattern paint present (`PntT Ptrn` or `Ptrn`)
+      strokeGradStops*: seq[tuple[pos: float32, r, g, b: float32]]
+      strokeGradOpacity*: seq[tuple[pos: float32, op: float32]]
+      strokeGradStyle*: string ## `Type` value id, else linear
+      strokeGradAngle*: float32 ## `Angl` degrees, default 90
+      strokeGradScale*: float32 ## `Scl ` fraction, default 1
+      strokeGradReverse*: bool ## `Rvrs`
+      strokeGradAlign*: bool ## `Algn`, default true
+      strokeGradOffsetX*: float32
+      strokeGradOffsetY*: float32
+      strokePatName*: string ## `Ptrn Nm  `
+      strokePatId*: string ## `Ptrn Idnt`
+      strokePatScale*: float32 ## `Scl ` fraction, default 1
     of ekBevelEmboss:
       bevelStyle*: string ## `bvlS`: "OtrB", "Embs", "PlEb", "strokeEmboss", else inner
       bevelTechnique*: string ## `bvlT`: "PrBL" chisel hard, "Slmt" chisel soft, else smooth
@@ -191,6 +203,32 @@ proc parseGradientStops*(d: Descriptor): tuple[
       let op = sd.get("Opct")
       if op.isSome and op.get().kind == vUnitFloat:
         result.opacity.add((pos, float32(op.get().floatUnitValue / 100.0)))
+
+proc parseGradientLayout*(d: Descriptor): tuple[
+    style: string, angle, scale: float32, reverse, align: bool,
+    ox, oy: float32] =
+  ## Gradient placement scalars shared by gradient overlays and gradient
+  ## strokes: `Type`, `Angl` (default 90), `Scl ` (default 1), `Rvrs`,
+  ## `Algn` (default true) and the `Ofst` fractions.
+  let ty = d.get("Type")
+  result.style =
+    if ty.isSome and ty.get().kind == vEnumerated: ty.get().valueId.asString()
+    else: ""
+  result.angle = numOf(d, "Angl", 90.0)
+  result.scale = numOf(d, "Scl ", 100.0) / 100.0f32
+  result.reverse = d.getBool("Rvrs", false)
+  result.align = d.getBool("Algn", true)
+  result.ox = 0.0f32
+  result.oy = 0.0f32
+  let ofs = d.getDescriptor("Ofst")
+  if ofs.isSome:
+    let o = ofs.get()
+    let hx = o.get("Hrzn")
+    if hx.isSome and hx.get().kind == vUnitFloat:
+      result.ox = float32(hx.get().floatUnitValue / 100.0)
+    let vy = o.get("Vrtc")
+    if vy.isSome and vy.get().kind == vUnitFloat:
+      result.oy = float32(vy.get().floatUnitValue / 100.0)
 
 proc parseOne(key: string, d: Descriptor): Option[Effect] =
   let k = kindFor(key)
@@ -341,29 +379,15 @@ proc parseOne(key: string, d: Descriptor): Option[Effect] =
       bevelShadowColor: rgbOf(d, "sdwC", [0.0f32, 0.0f32, 0.0f32])))
   of ekGradientOverlay:
     let gstops = parseGradientStops(d)
-    let ty = d.get("Type")
-    let styleId =
-      if ty.isSome and ty.get().kind == vEnumerated: ty.get().valueId.asString()
-      else: ""
-    let ofs = d.getDescriptor("Ofst")
-    var ox = 0.0f32
-    var oy = 0.0f32
-    if ofs.isSome:
-      let o = ofs.get()
-      let hx = o.get("Hrzn")
-      if hx.isSome and hx.get().kind == vUnitFloat:
-        ox = float32(hx.get().floatUnitValue / 100.0)
-      let vy = o.get("Vrtc")
-      if vy.isSome and vy.get().kind == vUnitFloat:
-        oy = float32(vy.get().floatUnitValue / 100.0)
+    let lay = parseGradientLayout(d)
     some(Effect(raw: d, key: key, kind: k, common: c,
       gradStops: gstops.color, gradOpacity: gstops.opacity,
-      gradStyle: styleId,
-      gradAngle: numOf(d, "Angl", 90.0),
-      gradScale: numOf(d, "Scl ", 100.0) / 100.0f32,
-      gradReverse: d.getBool("Rvrs", false),
-      gradAlign: d.getBool("Algn", true),
-      gradOffsetX: ox, gradOffsetY: oy,
+      gradStyle: lay.style,
+      gradAngle: lay.angle,
+      gradScale: lay.scale,
+      gradReverse: lay.reverse,
+      gradAlign: lay.align,
+      gradOffsetX: lay.ox, gradOffsetY: lay.oy,
       gradDither: d.getBool("Dthr", false)))
   of ekStroke:
     var col = [0.0f32, 0.0f32, 0.0f32]
@@ -384,12 +408,28 @@ proc parseOne(key: string, d: Descriptor): Option[Effect] =
         of "CtrF": "CtrF"
         else: "Outs"
       else: "Outs"
+    let hasGrad = paintId == "GrFl" or d.get("Grad").isSome
+    let hasPat = paintId == "Ptrn" or d.get("Ptrn").isSome
+    let gstops = parseGradientStops(if hasGrad: d else: newDescriptor("null"))
+    let glay = parseGradientLayout(if hasGrad: d else: newDescriptor("null"))
+    var pname = ""
+    var pid = ""
+    let pd = d.getDescriptor("Ptrn")
+    if pd.isSome:
+      pname = pd.get().getText("Nm  ")
+      pid = pd.get().getText("Idnt")
     some(Effect(raw: d, key: key, kind: k, common: c,
       strokeSize: numOf(d, "Sz  ", 3.0),
       strokePosition: pos,
       strokeColor: col,
-      strokeGradient: paintId == "GrFl" or d.get("Grad").isSome,
-      strokePattern: paintId == "Ptrn" or d.get("Ptrn").isSome))
+      strokeGradient: hasGrad, strokePattern: hasPat,
+      strokeGradStops: gstops.color, strokeGradOpacity: gstops.opacity,
+      strokeGradStyle: glay.style, strokeGradAngle: glay.angle,
+      strokeGradScale: glay.scale, strokeGradReverse: glay.reverse,
+      strokeGradAlign: glay.align,
+      strokeGradOffsetX: glay.ox, strokeGradOffsetY: glay.oy,
+      strokePatName: pname, strokePatId: pid,
+      strokePatScale: numOf(d, "Scl ", 100.0) / 100.0f32))
   else:
     some(Effect(raw: d, key: key, kind: k))
 
