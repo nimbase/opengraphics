@@ -901,10 +901,10 @@ test "smooth inner bevel lights the top and shadows the bottom":
   let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
     extra = @[("lfx2", fx)])], 9, 7)
   let img = renderDocument(doc)
-  check img.getPixel(4, 2) == Rgba(r: 195, g: 195, b: 195, a: 255)
+  check img.getPixel(4, 2) == Rgba(r: 228, g: 228, b: 228, a: 255)
   check img.getPixel(4, 3) == Rgba(r: 128, g: 128, b: 128, a: 255)
-  check img.getPixel(4, 4) == Rgba(r: 32, g: 32, b: 32, a: 255)
-  check img.getPixel(1, 2) == Rgba(r: 152, g: 152, b: 152, a: 255)
+  check img.getPixel(4, 4) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(1, 2) == Rgba(r: 184, g: 184, b: 184, a: 255)
   check img.getPixel(4, 0).a == 0
 
 test "down bevel flips the shading":
@@ -912,16 +912,16 @@ test "down bevel flips the shading":
   let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
     extra = @[("lfx2", fx)])], 9, 7)
   let img = renderDocument(doc)
-  check img.getPixel(4, 2) == Rgba(r: 32, g: 32, b: 32, a: 255)
-  check img.getPixel(4, 4) == Rgba(r: 195, g: 195, b: 195, a: 255)
+  check img.getPixel(4, 2) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(4, 4) == Rgba(r: 228, g: 228, b: 228, a: 255)
 
 test "default opacity shades softly":
   let fx = bevelFx(90, 30, 3, 1, hiOp = 75, shOp = 75)
   let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
     extra = @[("lfx2", fx)])], 9, 7)
   let img = renderDocument(doc)
-  check img.getPixel(4, 2) == Rgba(r: 178, g: 178, b: 178, a: 255)
-  check img.getPixel(4, 4) == Rgba(r: 56, g: 56, b: 56, a: 255)
+  check img.getPixel(4, 2) == Rgba(r: 203, g: 203, b: 203, a: 255)
+  check img.getPixel(4, 4) == Rgba(r: 20, g: 20, b: 20, a: 255)
 
 test "chisel technique stays unpainted":
   let fx = bevelFx(90, 30, 3, 1, technique = "PrBL")
@@ -930,12 +930,47 @@ test "chisel technique stays unpainted":
   check renderDocument(doc).getPixel(4, 2) ==
     Rgba(r: 128, g: 128, b: 128, a: 255)
 
-test "outer style stays unpainted":
+test "outer bevel shades the backdrop":
   let fx = bevelFx(90, 30, 3, 1, style = "OtrB")
+  let doc = docOfFx(@[
+    pxLayer("bg", 0, 0, 9, 11, 64, 64, 64),
+    pxLayer("gry", 3, 2, 6, 9, 128, 128, 128,
+      extra = @[("lfx2", fx)])], 11, 9)
+  let img = renderDocument(doc)
+  check img.getPixel(5, 2) == Rgba(r: 231, g: 231, b: 231, a: 255)
+  check img.getPixel(5, 6) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(5, 3) == Rgba(r: 128, g: 128, b: 128, a: 255)
+  check img.getPixel(5, 0) == Rgba(r: 64, g: 64, b: 64, a: 255)
+
+test "emboss shades both sides of the edge":
+  let fx = bevelFx(90, 30, 3, 1, style = "Embs")
+  let doc = docOfFx(@[
+    pxLayer("bg", 0, 0, 9, 11, 64, 64, 64),
+    pxLayer("gry", 3, 2, 6, 9, 128, 128, 128,
+      extra = @[("lfx2", fx)])], 11, 9)
+  let img = renderDocument(doc)
+  check img.getPixel(5, 3) == Rgba(r: 219, g: 219, b: 219, a: 255)
+  check img.getPixel(5, 5) == Rgba(r: 4, g: 4, b: 4, a: 255)
+  check img.getPixel(5, 2) == Rgba(r: 210, g: 210, b: 210, a: 255)
+  check img.getPixel(5, 6) == Rgba(r: 0, g: 0, b: 0, a: 255)
+
+test "pillow emboss faces its outside the other way":
+  let fx = bevelFx(90, 30, 3, 1, style = "PlEb")
+  let doc = docOfFx(@[
+    pxLayer("bg", 0, 0, 9, 11, 64, 64, 64),
+    pxLayer("gry", 3, 2, 6, 9, 128, 128, 128,
+      extra = @[("lfx2", fx)])], 11, 9)
+  let img = renderDocument(doc)
+  check img.getPixel(5, 3) == Rgba(r: 219, g: 219, b: 219, a: 255)
+  check img.getPixel(5, 2) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(5, 6) == Rgba(r: 210, g: 210, b: 210, a: 255)
+
+test "stroke emboss shades like an inner bevel":
+  let fx = bevelFx(90, 30, 3, 1, style = "strokeEmboss")
   let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
     extra = @[("lfx2", fx)])], 9, 7)
   check renderDocument(doc).getPixel(4, 2) ==
-    Rgba(r: 128, g: 128, b: 128, a: 255)
+    Rgba(r: 228, g: 228, b: 228, a: 255)
 
 test "disabled bevel paints nothing":
   let fx = bevelFx(90, 30, 3, 1, enabled = false)

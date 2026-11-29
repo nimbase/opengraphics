@@ -192,9 +192,9 @@ compositor catching up with the model, plus write-side authoring.
   masks, Blend If, vector-mask rasterisation
 - [ ] Layer effects composited per effect (live: drop/inner shadow, outer/inner
   glow, color overlay, gradient overlay, pattern overlay, satin, smooth
-  inner bevel, stroke; next: chisel techniques, outer/emboss styles;
-  gloss and shape contours, texture, precise techniques, custom contours
-  and noise stay unpainted)
+  bevel (inner, outer, emboss, pillow, stroke-emboss), stroke; next:
+  chisel techniques; gloss and shape contours, texture, precise
+  techniques, custom contours and noise stay unpainted)
 - [x] Adjustment layers applied as live adjustments instead of transparent layers
   (live: invert, threshold, posterize, levels, brightness/contrast legacy and
   modern, curves, exposure, channel mixer, black & white, photo filter,
