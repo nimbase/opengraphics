@@ -345,6 +345,46 @@ suite "effects: lfx2 descriptor":
     check e.common.blend == "Mltp"
     check abs(e.common.opacity - 0.5f32) < 1e-6
 
+  test "pattern overlay parses placement":
+    var ptrn = newDescriptor("Ptrn")
+    discard ptrn.add("Nm  ", textValue("Bubbles"))
+    discard ptrn.add("Idnt", textValue("abc-123"))
+    var pf = newDescriptor("patternFill")
+    discard pf.add("enab", boolValue(true))
+    discard pf.add("Ptrn", descriptorValue(ptrn))
+    discard pf.add("Scl ", unitFloatValue("#Prc", 50.0))
+    discard pf.add("Angl", unitFloatValue("#Ang", 30.0))
+    discard pf.add("Algn", boolValue(false))
+    var ph = newDescriptor("Pnt ")
+    discard ph.add("Hrzn", doubleValue(2.0))
+    discard ph.add("Vrtc", doubleValue(3.0))
+    discard pf.add("phase", descriptorValue(ph))
+    var d = newDescriptor("null")
+    discard d.add("patternFill", descriptorValue(pf))
+    let e = parseLfx2(lfx2Payload(d)).get().effects[0]
+    check e.kind == ekPatternOverlay
+    check e.patName == "Bubbles"
+    check e.patId == "abc-123"
+    check abs(e.patScale - 0.5f32) < 1e-6
+    check e.patAngle == 30.0f32
+    check not e.patLink
+    check e.patPhaseX == 2.0f32
+    check e.patPhaseY == 3.0f32
+    check e.common.blend == ""
+    check e.common.opacity == 1.0f32
+
+  test "pattern overlay defaults to linked full scale":
+    var pf = newDescriptor("patternFill")
+    discard pf.add("enab", boolValue(true))
+    var d = newDescriptor("null")
+    discard d.add("patternFill", descriptorValue(pf))
+    let e = parseLfx2(lfx2Payload(d)).get().effects[0]
+    check e.patName == ""
+    check e.patScale == 1.0f32
+    check e.patAngle == 0.0f32
+    check e.patLink
+    check e.patPhaseX == 0.0f32
+
   test "short payload stays none, not a crash":
     check parseLfx2(Span(src: newStringSource("\x00\x01"),
       start: 0, stop: 2)).isNone

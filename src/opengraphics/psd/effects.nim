@@ -58,6 +58,14 @@ type
       satinSize*: float32 ## `blur` px, default 14
       satinInvert*: bool ## `Invr`
       satinAntiAlias*: bool ## `AntA`; no render effect yet
+    of ekPatternOverlay:
+      patName*: string ## `Ptrn Nm  `
+      patId*: string ## `Ptrn Idnt`
+      patScale*: float32 ## `Scl ` fraction, default 1
+      patAngle*: float32 ## `Angl` degrees, default 0
+      patLink*: bool ## `Algn`, default true
+      patPhaseX*: float32 ## `phase Hrzn` px
+      patPhaseY*: float32 ## `phase Vrtc` px
     of ekGradientOverlay:
       gradStops*: seq[tuple[pos: float32, r, g, b: float32]] ## color stops, pos 0..1
       gradOpacity*: seq[tuple[pos: float32, op: float32]] ## opacity stops, 0..1
@@ -75,8 +83,7 @@ type
       strokeColor*: array[3, float32] ## 0..255 RGB (`Clr `, black when absent)
       strokeGradient*: bool ## `Grad` paint present; gradient strokes stay unpainted
       strokePattern*: bool ## `Ptrn` paint present; pattern strokes stay unpainted
-    of ekBevelEmboss,
-        ekPatternOverlay, ekUnknown:
+    of ekBevelEmboss, ekUnknown:
       discard
 
 const
@@ -200,6 +207,38 @@ proc parseOne(key: string, d: Descriptor): Option[Effect] =
       satinSize: numOf(d, "blur", numOf(d, "Sz  ", 14.0)),
       satinInvert: d.getBool("Invr", false),
       satinAntiAlias: d.getBool("AntA", false)))
+  of ekPatternOverlay:
+    var name = ""
+    var id = ""
+    let pd = d.getDescriptor("Ptrn")
+    if pd.isSome:
+      name = pd.get().getText("Nm  ")
+      id = pd.get().getText("Idnt")
+    var phx = 0.0f32
+    var phy = 0.0f32
+    let ph = d.getDescriptor("phase")
+    if ph.isSome:
+      let p = ph.get()
+      let hx = p.get("Hrzn")
+      if hx.isSome:
+        case hx.get().kind
+        of vDouble: phx = float32(hx.get().double)
+        of vInteger: phx = float32(hx.get().integer)
+        of vUnitFloat: phx = float32(hx.get().floatUnitValue)
+        else: discard
+      let vy = p.get("Vrtc")
+      if vy.isSome:
+        case vy.get().kind
+        of vDouble: phy = float32(vy.get().double)
+        of vInteger: phy = float32(vy.get().integer)
+        of vUnitFloat: phy = float32(vy.get().floatUnitValue)
+        else: discard
+    some(Effect(raw: d, key: key, kind: k, common: c,
+      patName: name, patId: id,
+      patScale: numOf(d, "Scl ", 100.0) / 100.0f32,
+      patAngle: numOf(d, "Angl", 0.0),
+      patLink: d.getBool("Algn", true),
+      patPhaseX: phx, patPhaseY: phy))
   of ekGradientOverlay:
     var stops: seq[tuple[pos: float32, r, g, b: float32]] = @[]
     var ostop: seq[tuple[pos: float32, op: float32]] = @[]
@@ -318,6 +357,19 @@ proc effectsOf*(layer: LayerRecord): Option[tuple[master: bool, effects: seq[Eff
   let b = layer.getBlock("lfx2")
   if b.isNone: return none(tuple[master: bool, effects: seq[Effect]])
   parseLfx2(b.get().data)
+
+proc effectsReferencePoint*(l: LayerRecord): Option[tuple[x, y: float64]] =
+  ## The layer's effects reference point (`fxrp`): two big-endian f64, x
+  ## then y. Linked pattern overlays anchor their tiling here; without it
+  ## they anchor at the layer's top-left. `none` when absent or short.
+  let b = l.getBlock("fxrp")
+  if b.isNone or b.get().data.len < 16:
+    return none(tuple[x, y: float64])
+  try:
+    var r = initReader(b.get().data)
+    some((x: r.readF64BE(), y: r.readF64BE()))
+  except PsdError:
+    none(tuple[x, y: float64])
 
 proc hasEffects*(layer: LayerRecord): bool {.inline.} =
   layer.getBlock("lfx2").isSome or layer.getBlock("lrFX").isSome or

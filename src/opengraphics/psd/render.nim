@@ -44,7 +44,9 @@ import ./adjustments
 import ./document
 import ./effects
 import ./error
+import ./file
 import ./layers
+import ./patterns
 import ./pixels
 import ./path
 import ./raster
@@ -1942,6 +1944,193 @@ proc applyColorOverlays*(doc: Document, index: int, li: var LayerImage) =
         px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
         li.img.setPixel(x, y, px)
 
+type
+  PatternTile* = tuple[w, h: int, px: seq[array[4, uint8]]]
+    ## An 8-bit RGBA pattern tile, row-major, ready to sample.
+
+proc patternTileNim*(doc: Document, name, id: string): Option[PatternTile] =
+  ## Resolve a pattern by id, then name, decoding 8-bit RGB, gray and
+  ## indexed tiles to RGBA. Other modes and depths have no 8-bit mapping
+  ## here and resolve to none, leaving the overlay unpainted.
+  var pats: Option[seq[PsdPattern]]
+  try:
+    pats = doc.file.globalPatterns()
+  except PsdError:
+    return none(PatternTile)
+  if pats.isNone: return none(PatternTile)
+  var found = none(PsdPattern)
+  if id.len > 0:
+    for p in pats.get():
+      if p.id == id:
+        found = some(p)
+        break
+  if found.isNone and name.len > 0:
+    for p in pats.get():
+      if p.name == name:
+        found = some(p)
+        break
+  if found.isNone: return none(PatternTile)
+  let p = found.get()
+  if p.depth != 8 or p.width <= 0 or p.height <= 0:
+    return none(PatternTile)
+  let w = int(p.width)
+  let h = int(p.height)
+  if p.mode == 2 and p.palette.isNone: return none(PatternTile)
+  let need = if p.mode == 4: 4 elif p.mode == 3 or p.mode == 9: 3 else: 1
+  if p.mode notin [1u32, 2u32, 3u32]: return none(PatternTile)
+  if p.channels.len < need: return none(PatternTile)
+  for ch in p.channels:
+    if ch.len < w * h: return none(PatternTile)
+  var alpha: Option[string] = none(string)
+  if p.alpha.isSome and p.alpha.get().len >= w * h:
+    alpha = p.alpha
+  var px = newSeq[array[4, uint8]](w * h)
+  for i in 0 ..< w * h:
+    var rgb = [0u8, 0u8, 0u8]
+    if p.mode == 3 or p.mode == 9:
+      rgb = [uint8(ord(p.channels[0][i])), uint8(ord(p.channels[1][i])),
+        uint8(ord(p.channels[2][i]))]
+    elif p.mode == 2:
+      let pal = p.palette.get()
+      let k = int(ord(p.channels[0][i])) * 3
+      if k + 2 < pal.len:
+        rgb = [uint8(ord(pal[k])), uint8(ord(pal[k + 1])),
+          uint8(ord(pal[k + 2]))]
+    else:
+      let g = uint8(ord(p.channels[0][i]))
+      rgb = [g, g, g]
+    let a =
+      if alpha.isSome: uint8(ord(alpha.get()[i]))
+      else: 255u8
+    px[i] = [rgb[0], rgb[1], rgb[2], a]
+  some((w: w, h: h, px: px))
+
+proc patternPlaceNim*(ox, oy, scale, angleDeg, x, y: float64):
+    tuple[u, v: float64] =
+  ## Tile coordinates of the document point (x, y). Ports `Placement::map`:
+  ## the origin is already anchor + phase; rotation is undone clockwise
+  ## (y points down) and the inverse scale magnifies into texels.
+  let sc =
+    if scale != scale or scale <= 0.0: 1.0
+    else: 1.0 / max(scale, 1e-6)
+  let a = angleDeg * PI / 180.0
+  let (c, s) = (cos(a), sin(a))
+  let (dx, dy) = (x - ox, y - oy)
+  ((dx * c - dy * s) * sc, (dx * s + dy * c) * sc)
+
+proc tilePixelNim*(t: PatternTile, x, y: int64): array[4, float64] =
+  ## One wrapped texel, premultiplied 0..1.
+  let xi = int(remEuclidNim(float64(x), float64(t.w)))
+  let yi = int(remEuclidNim(float64(y), float64(t.h)))
+  let p = t.px[yi * t.w + xi]
+  let a = float64(p[3]) / 255.0
+  [float64(p[0]) / 255.0 * a, float64(p[1]) / 255.0 * a,
+    float64(p[2]) / 255.0 * a, a]
+
+proc tileSamplePremulNim*(t: PatternTile, u, v: float64): array[4, float64] =
+  ## Bilinear wrapping sample, premultiplied; pixel centres at i + 0.5.
+  let (uu, vv) = (u - 0.5, v - 0.5)
+  let x0 = int(floor(uu))
+  let y0 = int(floor(vv))
+  let fx = uu - float64(x0)
+  let fy = vv - float64(y0)
+  var acc = [0.0, 0.0, 0.0, 0.0]
+  for dx in 0 .. 1:
+    let wx = if dx == 0: 1.0 - fx else: fx
+    if wx == 0.0: continue
+    for dy in 0 .. 1:
+      let wy = if dy == 0: 1.0 - fy else: fy
+      if wy == 0.0: continue
+      let q = tilePixelNim(t, int64(x0 + dx), int64(y0 + dy))
+      let k = wx * wy
+      for c in 0 .. 3: acc[c] += q[c] * k
+  acc
+
+proc tileSampleNim*(t: PatternTile, u, v: float64): array[4, float64] =
+  ## Bilinear wrapping sample, straight alpha 0..1.
+  let acc = tileSamplePremulNim(t, u, v)
+  if acc[3] <= 0.0: return [0.0, 0.0, 0.0, 0.0]
+  [acc[0] / acc[3], acc[1] / acc[3], acc[2] / acc[3], min(acc[3], 1.0)]
+
+proc tileSampleAreaNim*(t: PatternTile, ox, oy, scale, angleDeg, x,
+    y: float64): array[4, float64] =
+  ## The tile at document pixel centre (x, y), box-filtered over the pixel
+  ## footprint when the placement shrinks it. Ports `Tile::sample_area`.
+  let sc = if scale != scale or scale <= 0.0: 1.0 else: max(scale, 1e-6)
+  let inv = 1.0 / sc
+  var n = 1
+  if inv == inv and inv > 1.0:
+    n = min(int(ceil(inv)), 8)
+  if n == 1:
+    let (u, v) = patternPlaceNim(ox, oy, scale, angleDeg, x, y)
+    return tileSampleNim(t, u, v)
+  var acc = [0.0, 0.0, 0.0, 0.0]
+  for j in 0 ..< n:
+    for i in 0 ..< n:
+      let tx = x + (float64(i) + 0.5) / float64(n) - 0.5
+      let ty = y + (float64(j) + 0.5) / float64(n) - 0.5
+      let (u, v) = patternPlaceNim(ox, oy, scale, angleDeg, tx, ty)
+      let q = tileSamplePremulNim(t, u, v)
+      for c in 0 .. 3: acc[c] += q[c]
+  let k = 1.0 / float64(n * n)
+  for c in 0 .. 3: acc[c] *= k
+  if acc[3] <= 0.0: return [0.0, 0.0, 0.0, 0.0]
+  [acc[0] / acc[3], acc[1] / acc[3], acc[2] / acc[3], min(acc[3], 1.0)]
+
+proc applyPatternOverlays*(doc: Document, index: int, li: var LayerImage) =
+  ## Tint one layer's pixels in place with its enabled pattern overlays,
+  ## first listed on top. Tiles resolve by id, then name, from the
+  ## document's pattern block; 8-bit RGB, gray and indexed tiles paint,
+  ## anything else stays unpainted. Linked tilings anchor at the layer's
+  ## effects reference point (`fxrp`), else its top-left; unlinked at the
+  ## document origin. Shrunk placements box-filter over the pixel footprint.
+  let layer = doc.layers()[index]
+  let fx = effectsOf(layer)
+  if fx.isNone or not fx.get().master: return
+  if li.img.isEmpty(): return
+  let r = layer.rect
+  for i in countdown(fx.get().effects.high, 0):
+    let e = fx.get().effects[i]
+    if e.kind != ekPatternOverlay or not e.common.enabled: continue
+    let t = patternTileNim(doc, e.patName, e.patId)
+    if t.isNone: continue
+    let tile = t.get()
+    let smode =
+      if e.common.blend.len == 0: bmNormal
+      else: effectBlendModeFromKey(e.common.blend)
+    let dissolve = smode == bmDissolve
+    let opCommon = float64(e.common.opacity)
+    if opCommon <= 0.0: continue
+    let rp = effectsReferencePoint(layer)
+    let (ox, oy) =
+      if e.patLink:
+        if rp.isSome: (rp.get().x + float64(e.patPhaseX),
+          rp.get().y + float64(e.patPhaseY))
+        else: (float64(r.left) + float64(e.patPhaseX),
+          float64(r.top) + float64(e.patPhaseY))
+      else: (float64(e.patPhaseX), float64(e.patPhaseY))
+    for y in 0 ..< li.img.height:
+      for x in 0 ..< li.img.width:
+        var px = li.img.getPixel(x, y)
+        if px.a == 0: continue
+        let gx = float64(int(r.left) + x) + 0.5
+        let gy = float64(int(r.top) + y) + 0.5
+        let s = tileSampleAreaNim(tile, ox, oy, float64(e.patScale),
+          float64(e.patAngle), gx, gy)
+        let op = clamp(int(round(opCommon * s[3] * 255.0)), 0, 255)
+        if op <= 0: continue
+        if dissolve and not dissolveKeeps(int(r.left) + x, int(r.top) + y,
+            op):
+          continue
+        let sr = uint8(clamp(int(round(s[0] * 255.0)), 0, 255))
+        let sg = uint8(clamp(int(round(s[1] * 255.0)), 0, 255))
+        let sb = uint8(clamp(int(round(s[2] * 255.0)), 0, 255))
+        let bl = blendRgb(smode, Rgba(r: sr, g: sg, b: sb, a: 255), px)
+        px.r = uint8(int(px.r) + (int(bl.r) - int(px.r)) * op div 255)
+        px.g = uint8(int(px.g) + (int(bl.g) - int(px.g)) * op div 255)
+        px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
+        li.img.setPixel(x, y, px)
+
 proc applyGradientOverlays*(doc: Document, index: int, li: var LayerImage) =
   ## Tint one layer's pixels in place with its enabled gradient overlays,
   ## first listed on top. Per-pixel gradient color sampled in document
@@ -2386,6 +2575,7 @@ proc renderSiblings(doc: Document, nodes: seq[LayerNode], canvas: var ImageBuf,
         applyAdjustmentLayer(doc, idx, canvas, groupOpacity, base)
         continue
       var li = doc.layerImage(idx)
+      applyPatternOverlays(doc, idx, li)
       applyGradientOverlays(doc, idx, li)
       applyColorOverlays(doc, idx, li)
       applySatin(doc, idx, li, canvas)

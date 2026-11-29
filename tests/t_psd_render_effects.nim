@@ -4,6 +4,7 @@
 ## from `t_psd_effects`); expectations come from an independent transcription
 ## of the reference map math (see `/tmp/shadow_oracle.py` during development).
 
+import std/options
 import std/unittest
 import ../src/opengraphics/psd
 import ./psd_support
@@ -742,4 +743,125 @@ test "disabled satin paints nothing":
   let doc = docOfFx(@[pxLayer("wht", 1, 1, 8, 4, 255, 255, 255,
     extra = @[("lfx2", fx)])], 5, 9)
   check renderDocument(doc).getPixel(2, 1) ==
+    Rgba(r: 255, g: 255, b: 255, a: 255)
+
+# --- pattern overlay --------------------------------------------------------
+
+proc patternFx(name, id: string, scale = 1.0, angle = 0.0, link = true,
+    phaseX = 0.0, phaseY = 0.0, opacity = 100.0, blend = "Nrml",
+    enabled = true): seq[byte] =
+  var pf = newDescriptor("patternFill")
+  discard pf.add("enab", boolValue(enabled))
+  discard pf.add("Md  ", enumValue("BlnM", blend))
+  discard pf.add("Opct", unitFloatValue("#Prc", opacity))
+  var ptrn = newDescriptor("Ptrn")
+  discard ptrn.add("Nm  ", textValue(name))
+  discard ptrn.add("Idnt", textValue(id))
+  discard pf.add("Ptrn", descriptorValue(ptrn))
+  discard pf.add("Scl ", unitFloatValue("#Prc", scale * 100.0))
+  if angle != 0.0:
+    discard pf.add("Angl", unitFloatValue("#Ang", angle))
+  discard pf.add("Algn", boolValue(link))
+  var ph = newDescriptor("Pnt ")
+  discard ph.add("Hrzn", doubleValue(phaseX))
+  discard ph.add("Vrtc", doubleValue(phaseY))
+  discard pf.add("phase", descriptorValue(ph))
+  var top = newDescriptor("null")
+  discard top.add("patternFill", descriptorValue(pf))
+  var w = initWriter()
+  w.putU32(0)
+  w.putU32(16)
+  w.writeDescriptorBody(top)
+  let s = w.toString()
+  spanBytes(Span(src: newStringSource(s), start: 0, stop: s.len))
+
+proc rbTile(): PsdPattern =
+  ## 2x1 RGB tile: red, blue.
+  PsdPattern(mode: 3, width: 2, height: 1, name: "rb", id: "rb-id",
+    palette: none(string), depth: 8,
+    channels: @[cast[string](@[byte 255, byte 0]),
+      cast[string](@[byte 0, byte 0]),
+      cast[string](@[byte 0, byte 255])],
+    alpha: none(string))
+
+proc docWithPattern(specs: seq[TestLayerSpec], w, h: int): Document =
+  var doc = docOfFx(specs, w, h)
+  doc.file.globalBlocks.add(newTaggedBlock("Patt",
+    writePatternBlock([rbTile()])))
+  doc
+
+proc fxrpBytes(x, y: float64): seq[byte] =
+  result = @[]
+  putF64BE(result, x)
+  putF64BE(result, y)
+
+test "pattern overlay tiles red then blue":
+  let fx = patternFx("rb", "rb-id")
+  let doc = docWithPattern(@[pxLayer("wht", 0, 0, 1, 2, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 2, 1)
+  let img = renderDocument(doc)
+  check img.getPixel(0, 0) == Rgba(r: 255, g: 0, b: 0, a: 255)
+  check img.getPixel(1, 0) == Rgba(r: 0, g: 0, b: 255, a: 255)
+
+test "linked overlay follows the layer":
+  let fx = patternFx("rb", "rb-id")
+  let doc = docWithPattern(@[pxLayer("wht", 0, 1, 1, 3, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 4, 1)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 0) == Rgba(r: 255, g: 0, b: 0, a: 255)
+  check img.getPixel(2, 0) == Rgba(r: 0, g: 0, b: 255, a: 255)
+
+test "unlinked overlay anchors at the origin":
+  let fx = patternFx("rb", "rb-id", link = false)
+  let doc = docWithPattern(@[pxLayer("wht", 0, 1, 1, 3, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 4, 1)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 0) == Rgba(r: 0, g: 0, b: 255, a: 255)
+  check img.getPixel(2, 0) == Rgba(r: 255, g: 0, b: 0, a: 255)
+
+test "reference point anchors linked tiling":
+  let fx = patternFx("rb", "rb-id")
+  let doc = docWithPattern(@[pxLayer("wht", 0, 1, 1, 3, 255, 255, 255,
+    extra = @[("lfx2", fx), ("fxrp", fxrpBytes(2.0, 0.0))])], 4, 1)
+  check effectsReferencePoint(doc.layers()[0]).get() == (x: 2.0, y: 0.0)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 0) == Rgba(r: 0, g: 0, b: 255, a: 255)
+  check img.getPixel(2, 0) == Rgba(r: 255, g: 0, b: 0, a: 255)
+
+test "half scale averages the tile":
+  let fx = patternFx("rb", "rb-id", scale = 0.5)
+  let doc = docWithPattern(@[pxLayer("wht", 0, 0, 1, 2, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 2, 1)
+  let img = renderDocument(doc)
+  check img.getPixel(0, 0) == Rgba(r: 128, g: 0, b: 128, a: 255)
+  check img.getPixel(1, 0) == Rgba(r: 128, g: 0, b: 128, a: 255)
+
+test "rotation turns the tile":
+  let fx = patternFx("rb", "rb-id", angle = 90.0)
+  let doc = docWithPattern(@[pxLayer("wht", 0, 0, 2, 1, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 1, 2)
+  let img = renderDocument(doc)
+  check img.getPixel(0, 0) == Rgba(r: 0, g: 0, b: 255, a: 255)
+  check img.getPixel(0, 1) == Rgba(r: 255, g: 0, b: 0, a: 255)
+
+test "phase shifts the tiling":
+  let fx = patternFx("rb", "rb-id", phaseX = 1.0)
+  let doc = docWithPattern(@[pxLayer("wht", 0, 0, 1, 2, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 2, 1)
+  let img = renderDocument(doc)
+  check img.getPixel(0, 0) == Rgba(r: 0, g: 0, b: 255, a: 255)
+  check img.getPixel(1, 0) == Rgba(r: 255, g: 0, b: 0, a: 255)
+
+test "missing pattern paints nothing":
+  let fx = patternFx("nope", "nope-id")
+  let doc = docOfFx(@[pxLayer("wht", 0, 0, 1, 2, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 2, 1)
+  check renderDocument(doc).getPixel(0, 0) ==
+    Rgba(r: 255, g: 255, b: 255, a: 255)
+
+test "disabled pattern overlay paints nothing":
+  let fx = patternFx("rb", "rb-id", enabled = false)
+  let doc = docWithPattern(@[pxLayer("wht", 0, 0, 1, 2, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 2, 1)
+  check renderDocument(doc).getPixel(0, 0) ==
     Rgba(r: 255, g: 255, b: 255, a: 255)
