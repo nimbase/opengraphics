@@ -449,6 +449,36 @@ suite "effects: lfx2 descriptor":
     check e.bevelHighlightBlend == "Scrn"
     check e.bevelShadowBlend == "Mltp"
 
+  test "gradient glow parses its stops":
+    var stop = newDescriptor("Clrt")
+    var clr = newDescriptor("RGBC")
+    discard clr.add("Rd  ", doubleValue(255.0))
+    discard clr.add("Grn ", doubleValue(0.0))
+    discard clr.add("Bl  ", doubleValue(0.0))
+    discard stop.add("Clr ", descriptorValue(clr))
+    discard stop.add("Lctn", intValue(0))
+    var stop2 = newDescriptor("Clrt")
+    var clr2 = newDescriptor("RGBC")
+    discard clr2.add("Rd  ", doubleValue(0.0))
+    discard clr2.add("Grn ", doubleValue(0.0))
+    discard clr2.add("Bl  ", doubleValue(255.0))
+    discard stop2.add("Clr ", descriptorValue(clr2))
+    discard stop2.add("Lctn", intValue(4096))
+    var grad = newDescriptor("Grdn")
+    discard grad.add("Clrt", listValue(@[descriptorValue(stop),
+      descriptorValue(stop2)]))
+    var gl = newDescriptor("OrGl")
+    discard gl.add("enab", boolValue(true))
+    discard gl.add("Grad", descriptorValue(grad))
+    var d = newDescriptor("null")
+    discard d.add("OrGl", descriptorValue(gl))
+    let e = parseLfx2(lfx2Payload(d)).get().effects[0]
+    check e.kind == ekOuterGlow
+    check e.glowGradient
+    check e.glowStops.len == 2
+    check e.glowStops[0].r == 255.0f32
+    check e.glowStops[1].b == 255.0f32
+
   test "short payload stays none, not a crash":
     check parseLfx2(Span(src: newStringSource("\x00\x01"),
       start: 0, stop: 2)).isNone

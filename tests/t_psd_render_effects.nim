@@ -142,9 +142,26 @@ test "master switch off paints nothing":
 
 # --- outer glow -----------------------------------------------------------------
 
+proc gradDesc(stops: seq[tuple[pos: float64, r, g, b: float64]]): Descriptor =
+  var grad = newDescriptor("Grdn")
+  var clrs: seq[Value] = @[]
+  for s in stops:
+    var stop = newDescriptor("Clrt")
+    var clr = newDescriptor("RGBC")
+    discard clr.add("Rd  ", doubleValue(s.r))
+    discard clr.add("Grn ", doubleValue(s.g))
+    discard clr.add("Bl  ", doubleValue(s.b))
+    discard stop.add("Clr ", descriptorValue(clr))
+    discard stop.add("Lctn", intValue(int32(s.pos * 4096.0)))
+    clrs.add(descriptorValue(stop))
+  if clrs.len > 0:
+    discard grad.add("Clrt", listValue(clrs))
+  grad
+
 proc glowFx(size, spread, rng: float64, color: array[3, float64],
     opacity = 100.0, blend = "", precise = false,
-    gradient = false): seq[byte] =
+    gradient = false,
+    gstops: seq[tuple[pos: float64, r, g, b: float64]] = @[]): seq[byte] =
   var gl = newDescriptor("OrGl")
   discard gl.add("enab", boolValue(true))
   if blend.len > 0:
@@ -162,7 +179,7 @@ proc glowFx(size, spread, rng: float64, color: array[3, float64],
   discard clr.add("Bl  ", doubleValue(color[2]))
   discard gl.add("Clr ", descriptorValue(clr))
   if gradient:
-    discard gl.add("Grad", descriptorValue(newDescriptor("Grad")))
+    discard gl.add("Grad", descriptorValue(gradDesc(gstops)))
   var top = newDescriptor("null")
   discard top.add("OrGl", descriptorValue(gl))
   var w = initWriter()
@@ -219,11 +236,41 @@ test "precise glow paints the hard edge":
     extra = @[("lfx2", fx)])], 3, 1)
   check renderDocument(doc).getPixel(1, 0) == Rgba(r: 0, g: 0, b: 0, a: 170)
 
-test "gradient glow stays unpainted":
+test "gradient glow paints the hard edge":
+  # Empty Grad means the default black-white gradient.
   let fx = glowFx(2, 0, 0.5, [0.0, 0, 0], blend = "Nrml", gradient = true)
-  let doc = docOfFx(@[pxLayer("blk", 0, 0, 1, 1, 0, 0, 0,
-    extra = @[("lfx2", fx)])], 3, 1)
-  check renderDocument(doc).getPixel(1, 0).a == 0
+  let doc = docOfFx(@[
+    pxLayer("bg", 0, 0, 1, 3, 255, 255, 255),
+    pxLayer("blk", 0, 0, 1, 1, 0, 0, 0,
+      extra = @[("lfx2", fx)])], 3, 1)
+  check renderDocument(doc).getPixel(1, 0) ==
+    Rgba(r: 251, g: 251, b: 251, a: 255)
+
+test "outer gradient glow runs white to black":
+  let bw = @[(0.0, 0.0, 0.0, 0.0), (1.0, 255.0, 255.0, 255.0)]
+  let fx = glowFx(3, 0, 0.5, [0.0, 0, 0], blend = "Nrml", gradient = true,
+    gstops = bw)
+  let doc = docOfFx(@[
+    pxLayer("bg", 0, 0, 11, 11, 255, 255, 255),
+    pxLayer("wht", 4, 4, 7, 7, 255, 255, 255,
+      extra = @[("lfx2", fx)])], 11, 11)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 5) == Rgba(r: 255, g: 255, b: 255, a: 255)
+  check img.getPixel(2, 5) == Rgba(r: 225, g: 225, b: 225, a: 255)
+  check img.getPixel(3, 5) == Rgba(r: 123, g: 123, b: 123, a: 255)
+
+test "precise outer gradient glow ramps linearly":
+  let bw = @[(0.0, 0.0, 0.0, 0.0), (1.0, 255.0, 255.0, 255.0)]
+  let fx = glowFx(3, 0, 0.5, [0.0, 0, 0], blend = "Nrml", precise = true,
+    gradient = true, gstops = bw)
+  let doc = docOfFx(@[
+    pxLayer("bg", 0, 0, 11, 11, 255, 255, 255),
+    pxLayer("wht", 4, 4, 7, 7, 255, 255, 255,
+      extra = @[("lfx2", fx)])], 11, 11)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 5) == Rgba(r: 191, g: 191, b: 191, a: 255)
+  check img.getPixel(2, 5) == Rgba(r: 128, g: 128, b: 128, a: 255)
+  check img.getPixel(3, 5) == Rgba(r: 64, g: 64, b: 64, a: 255)
 
 test "disabled glow paints nothing":
   var gl = newDescriptor("OrGl")
@@ -344,7 +391,8 @@ test "overlay master switch off paints nothing":
 
 proc innerGlowFx(size, spread, rng: float64, color: array[3, float64],
     opacity = 100.0, blend = "Nrml", center = false,
-    precise = false, gradient = false, enabled = true): seq[byte] =
+    precise = false, gradient = false, enabled = true,
+    gstops: seq[tuple[pos: float64, r, g, b: float64]] = @[]): seq[byte] =
   var gl = newDescriptor("IrGl")
   discard gl.add("enab", boolValue(enabled))
   discard gl.add("Md  ", enumValue("BlnM", blend))
@@ -362,7 +410,7 @@ proc innerGlowFx(size, spread, rng: float64, color: array[3, float64],
   discard clr.add("Bl  ", doubleValue(color[2]))
   discard gl.add("Clr ", descriptorValue(clr))
   if gradient:
-    discard gl.add("Grad", descriptorValue(newDescriptor("Grad")))
+    discard gl.add("Grad", descriptorValue(gradDesc(gstops)))
   var top = newDescriptor("null")
   discard top.add("IrGl", descriptorValue(gl))
   var w = initWriter()
@@ -406,12 +454,34 @@ test "inner glow precise paints the edge":
   check renderDocument(doc).getPixel(2, 1) ==
     Rgba(r: 255, g: 85, b: 85, a: 255)
 
-test "inner glow gradient stays unpainted":
+test "inner gradient glow paints the edge":
   let fx = innerGlowFx(2, 0, 0.5, [255.0, 0, 0], gradient = true)
   let doc = docOfFx(@[pxLayer("wht", 1, 1, 4, 4, 255, 255, 255,
     extra = @[("lfx2", fx)])], 5, 5)
   check renderDocument(doc).getPixel(2, 1) ==
-    Rgba(r: 255, g: 255, b: 255, a: 255)
+    Rgba(r: 84, g: 84, b: 84, a: 255)
+
+test "inner gradient glow follows the edge inward":
+  let bw = @[(0.0, 0.0, 0.0, 0.0), (1.0, 255.0, 255.0, 255.0)]
+  let fx = innerGlowFx(2, 0, 0.5, [255.0, 0, 0], gradient = true,
+    gstops = bw)
+  let doc = docOfFx(@[pxLayer("wht", 1, 1, 6, 6, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 7, 7)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 3) == Rgba(r: 128, g: 128, b: 128, a: 255)
+  check img.getPixel(2, 3) == Rgba(r: 239, g: 239, b: 239, a: 255)
+  check img.getPixel(3, 3) == Rgba(r: 255, g: 255, b: 255, a: 255)
+
+test "precise inner gradient glow ramps linearly":
+  let bw = @[(0.0, 0.0, 0.0, 0.0), (1.0, 255.0, 255.0, 255.0)]
+  let fx = innerGlowFx(3, 0, 0.5, [255.0, 0, 0], precise = true,
+    gradient = true, gstops = bw)
+  let doc = docOfFx(@[pxLayer("wht", 1, 1, 8, 8, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 9, 9)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 4) == Rgba(r: 64, g: 64, b: 64, a: 255)
+  check img.getPixel(2, 4) == Rgba(r: 128, g: 128, b: 128, a: 255)
+  check img.getPixel(4, 4) == Rgba(r: 255, g: 255, b: 255, a: 255)
 
 test "disabled inner glow paints nothing":
   let fx = innerGlowFx(2, 0, 0.5, [255.0, 0, 0], enabled = false)

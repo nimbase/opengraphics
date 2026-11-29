@@ -47,7 +47,9 @@ type
       glowSpread*: float32 ## 0..1 (`Ckmt` percent)
       glowRange*: float32 ## 0..1 (`Inpr` percent, default 50)
       glowColor*: array[3, float32] ## 0..255 RGB (`Clr `, black when absent)
-      glowGradient*: bool ## `Grad` paint present; gradient glows stay unpainted
+      glowGradient*: bool ## `Grad` present; gradient paint from `glowStops`
+      glowStops*: seq[tuple[pos: float32, r, g, b: float32]]
+      glowOpacityStops*: seq[tuple[pos: float32, op: float32]]
       glowCenter*: bool ## inner only: `glwS` SrcC paints from the center
     of ekColorOverlay:
       overlayColor*: array[3, float32] ## 0..255 RGB (`Clr `, black when absent)
@@ -159,6 +161,37 @@ proc numOf(d: Descriptor, key: string, default = 0.0f32): float32 =
   of vUnitFloat: float32(v.get().floatUnitValue)
   else: default
 
+proc parseGradientStops*(d: Descriptor): tuple[
+    color: seq[tuple[pos: float32, r, g, b: float32]],
+    opacity: seq[tuple[pos: float32, op: float32]]] =
+  ## Color and opacity stops of a `Grad` (`Grdn`) descriptor, positions
+  ## 0..1 (`Lctn` 0..4096). Shared by gradient overlays and gradient glows.
+  result.color = @[]
+  result.opacity = @[]
+  let gd = d.getDescriptor("Grad")
+  if gd.isNone: return
+  let g = gd.get()
+  for it in g.items:
+    if it.value.kind != vList: continue
+    for sv in it.value.items:
+      let sd =
+        if sv.kind == vDescriptor: sv.descriptor
+        elif sv.kind == vGlobalObject: sv.globalObject
+        else: continue
+      let loc = sd.get("Lctn")
+      if loc.isNone or loc.get().kind != vInteger: continue
+      let pos = float32(loc.get().integer) / 4096.0f32
+      let cc = sd.getDescriptor("Clr ")
+      if cc.isSome and cc.get().classId.asString() == "RGBC":
+        let cdesc = cc.get()
+        result.color.add((pos, cdesc.getDouble("Rd  ", 0.0).float32,
+          cdesc.getDouble("Grn ", 0.0).float32,
+          cdesc.getDouble("Bl  ", 0.0).float32))
+        continue
+      let op = sd.get("Opct")
+      if op.isSome and op.get().kind == vUnitFloat:
+        result.opacity.add((pos, float32(op.get().floatUnitValue / 100.0)))
+
 proc parseOne(key: string, d: Descriptor): Option[Effect] =
   let k = kindFor(key)
   let c =
@@ -194,6 +227,7 @@ proc parseOne(key: string, d: Descriptor): Option[Effect] =
         cc.getDouble("Grn ", 0.0).float32, cc.getDouble("Bl  ", 0.0).float32]
     let gt = d.get("GlwT")
     let gs = d.get("glwS")
+    let gstops = parseGradientStops(d)
     some(Effect(raw: d, key: key, kind: k, common: c,
       glowSize: numOf(d, "Sz  ", 5.0), glowBlur: numOf(d, "blur", 5.0),
       glowPrecise: gt.isSome and gt.get().kind == vEnumerated and
@@ -202,6 +236,7 @@ proc parseOne(key: string, d: Descriptor): Option[Effect] =
       glowRange: numOf(d, "Inpr", 50.0) / 100.0f32,
       glowColor: col,
       glowGradient: d.get("Grad").isSome,
+      glowStops: gstops.color, glowOpacityStops: gstops.opacity,
       glowCenter: k == ekInnerGlow and gs.isSome and
         gs.get().kind == vEnumerated and gs.get().valueId.asString() == "SrcC"))
   of ekColorOverlay:
@@ -305,31 +340,7 @@ proc parseOne(key: string, d: Descriptor): Option[Effect] =
       bevelShadowBlend: shBlend, bevelShadowOpacity: shOp,
       bevelShadowColor: rgbOf(d, "sdwC", [0.0f32, 0.0f32, 0.0f32])))
   of ekGradientOverlay:
-    var stops: seq[tuple[pos: float32, r, g, b: float32]] = @[]
-    var ostop: seq[tuple[pos: float32, op: float32]] = @[]
-    let gd = d.getDescriptor("Grad")
-    if gd.isSome:
-      let g = gd.get()
-      for it in g.items:
-        if it.value.kind != vList: continue
-        for sv in it.value.items:
-          let sd =
-            if sv.kind == vDescriptor: sv.descriptor
-            elif sv.kind == vGlobalObject: sv.globalObject
-            else: continue
-          let loc = sd.get("Lctn")
-          if loc.isNone or loc.get().kind != vInteger: continue
-          let pos = float32(loc.get().integer) / 4096.0f32
-          let cc = sd.getDescriptor("Clr ")
-          if cc.isSome and cc.get().classId.asString() == "RGBC":
-            let cdesc = cc.get()
-            stops.add((pos, cdesc.getDouble("Rd  ", 0.0).float32,
-              cdesc.getDouble("Grn ", 0.0).float32,
-              cdesc.getDouble("Bl  ", 0.0).float32))
-            continue
-          let op = sd.get("Opct")
-          if op.isSome and op.get().kind == vUnitFloat:
-            ostop.add((pos, float32(op.get().floatUnitValue / 100.0)))
+    let gstops = parseGradientStops(d)
     let ty = d.get("Type")
     let styleId =
       if ty.isSome and ty.get().kind == vEnumerated: ty.get().valueId.asString()
@@ -346,7 +357,7 @@ proc parseOne(key: string, d: Descriptor): Option[Effect] =
       if vy.isSome and vy.get().kind == vUnitFloat:
         oy = float32(vy.get().floatUnitValue / 100.0)
     some(Effect(raw: d, key: key, kind: k, common: c,
-      gradStops: stops, gradOpacity: ostop,
+      gradStops: gstops.color, gradOpacity: gstops.opacity,
       gradStyle: styleId,
       gradAngle: numOf(d, "Angl", 90.0),
       gradScale: numOf(d, "Scl ", 100.0) / 100.0f32,

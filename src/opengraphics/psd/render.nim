@@ -1845,6 +1845,22 @@ proc preciseGlowCovNim*(d, solid, soft, range: float64): float64 =
   let r = if range != range: 1.0 else: clamp(range, 0.01, 1.0)
   min(c / r, 1.0)
 
+proc glowGradientGainNim*(range: float64): float64 =
+  ## Coverage gain for gradient glows: `1 / range^2`, so the glow is opaque
+  ## from `range^2` on. Ports `glow_gradient_gain`.
+  let r = if range != range: 1.0 else: clamp(range, 0.01, 1.0)
+  1.0 / (r * r)
+
+proc glowGradientSampleNim*(e: Effect, v: float64):
+    tuple[rgb: array[3, float64], alpha: float64] =
+  ## Gradient-glow color at map strength `v`: the first stop hugs the edge
+  ## (`1 - v`), with the opacity stops folding into `alpha`.
+  let t = clamp(1.0 - v, 0.0, 1.0)
+  let rgb =
+    if e.glowStops.len == 0: [t * 255.0, t * 255.0, t * 255.0]
+    else: sampleStopsNim(e.glowStops, t)
+  (rgb, sampleOpacityNim(e.glowOpacityStops, t))
+
 proc dt1Nim(f: seq[float64]): tuple[outp: seq[float64], near: seq[int]] =
   ## 1D squared distance transform (Felzenszwalb & Huttenlocher), plus the
   ## argmin per pixel. Ports the reference `dt1`.
@@ -2009,12 +2025,13 @@ proc applyOuterGlowPreciseNim(doc: Document, index: int, li: LayerImage,
   let smode = effectBlendModeFromKey(e.common.blend)
   let dissolve = smode == bmDissolve
   let op01 = e.common.opacity
+  let gain = glowGradientGainNim(float64(e.glowRange))
   let sr = uint8(clamp(int(round(float64(e.glowColor[0]))), 0, 255))
   let sg = uint8(clamp(int(round(float64(e.glowColor[1]))), 0, 255))
   let sb = uint8(clamp(int(round(float64(e.glowColor[2]))), 0, 255))
   for y in y0 ..< y1:
     for x in x0 ..< x1:
-      let cov = preciseGlowCovNim(dout[(y - y0) * pw + (x - x0)] + 0.5,
+      var cov = preciseGlowCovNim(dout[(y - y0) * pw + (x - x0)] + 0.5,
         solid, soft, rng)
       if cov <= 0.0: continue
       if clipped:
@@ -2025,12 +2042,23 @@ proc applyOuterGlowPreciseNim(doc: Document, index: int, li: LayerImage,
         let bpx = base.img.getPixel(x - int(base.rect.left),
           y - int(base.rect.top))
         if bpx.a == 0: continue
+      var cr = sr
+      var cg = sg
+      var cb = sb
+      var ga = 1.0
+      if e.glowGradient:
+        let (rgb, a) = glowGradientSampleNim(e, clamp(cov, 0.0, 1.0))
+        cov = min(cov * gain, 1.0)
+        ga = a
+        cr = uint8(clamp(int(round(rgb[0])), 0, 255))
+        cg = uint8(clamp(int(round(rgb[1])), 0, 255))
+        cb = uint8(clamp(int(round(rgb[2])), 0, 255))
       if dissolve and not dissolveKeeps(x, y, opacity): continue
-      let op = clamp(int(round(cov * float64(op01) *
+      let op = clamp(int(round(cov * ga * float64(op01) *
         float64(opacity))), 0, 255)
       if op <= 0: continue
       var dp = canvas.getPixel(x, y)
-      var src = Rgba(r: sr, g: sg, b: sb, a: 255)
+      var src = Rgba(r: cr, g: cg, b: cb, a: 255)
       compositeOver(dp, src, smode, op, 255)
       canvas.setPixel(x, y, dp)
 
@@ -2057,7 +2085,6 @@ proc applyOuterGlows*(doc: Document, index: int, li: LayerImage,
   for i in countdown(effects.high, 0):
     let e = effects[i]
     if e.kind != ekOuterGlow or not e.common.enabled: continue
-    if e.glowGradient: continue
     if e.glowPrecise:
       applyOuterGlowPreciseNim(doc, index, li, canvas, groupOpacity, base, e)
       continue
@@ -2097,12 +2124,13 @@ proc applyOuterGlows*(doc: Document, index: int, li: LayerImage,
     let smode = effectBlendModeFromKey(e.common.blend)
     let dissolve = smode == bmDissolve
     let op01 = e.common.opacity
+    let gain = glowGradientGainNim(float64(e.glowRange))
     let sr = uint8(clamp(int(round(float64(e.glowColor[0]))), 0, 255))
     let sg = uint8(clamp(int(round(float64(e.glowColor[1]))), 0, 255))
     let sb = uint8(clamp(int(round(float64(e.glowColor[2]))), 0, 255))
     for y in y0 ..< y1:
       for x in x0 ..< x1:
-        let cov = plane[(y - y0) * pw + (x - x0)]
+        var cov = plane[(y - y0) * pw + (x - x0)]
         if cov <= 0.0: continue
         if clipped:
           if not base.has or x < int(base.rect.left) or
@@ -2112,6 +2140,25 @@ proc applyOuterGlows*(doc: Document, index: int, li: LayerImage,
           let bpx = base.img.getPixel(x - int(base.rect.left),
             y - int(base.rect.top))
           if bpx.a == 0: continue
+        var cr = sr
+        var cg = sg
+        var cb = sb
+        if e.glowGradient:
+          let (rgb, ga) = glowGradientSampleNim(e, clamp(cov, 0.0, 1.0))
+          cov = min(cov * gain, 1.0)
+          if cov <= 0.0 or ga <= 0.0: continue
+          cr = uint8(clamp(int(round(rgb[0])), 0, 255))
+          cg = uint8(clamp(int(round(rgb[1])), 0, 255))
+          cb = uint8(clamp(int(round(rgb[2])), 0, 255))
+          let op = clamp(int(round(cov * ga * float64(op01) *
+            float64(opacity))), 0, 255)
+          if op <= 0: continue
+          if dissolve and not dissolveKeeps(x, y, opacity): continue
+          var dp = canvas.getPixel(x, y)
+          var src = Rgba(r: cr, g: cg, b: cb, a: 255)
+          compositeOver(dp, src, smode, op, 255)
+          canvas.setPixel(x, y, dp)
+          continue
         if dissolve and not dissolveKeeps(x, y, opacity): continue
         let op = clamp(int(round(cov * float64(op01) *
           float64(opacity))), 0, 255)
@@ -2784,6 +2831,7 @@ proc applyInnerGlowPreciseNim(doc: Document, index: int, li: var LayerImage,
   let smode = effectBlendModeFromKey(e.common.blend)
   let dissolve = smode == bmDissolve
   let opBase = e.common.opacity
+  let gain = glowGradientGainNim(float64(e.glowRange))
   let sr = uint8(clamp(int(round(float64(e.glowColor[0]))), 0, 255))
   let sg = uint8(clamp(int(round(float64(e.glowColor[1]))), 0, 255))
   let sb = uint8(clamp(int(round(float64(e.glowColor[2]))), 0, 255))
@@ -2797,12 +2845,23 @@ proc applyInnerGlowPreciseNim(doc: Document, index: int, li: var LayerImage,
       if e.glowCenter: cov = 1.0 - cov
       cov *= shape[k]
       if cov <= 0.0: continue
-      let op = clamp(int(round(cov * float64(opBase) * 255.0)), 0, 255)
+      var cr = sr
+      var cg = sg
+      var cb = sb
+      var ga = 1.0
+      if e.glowGradient:
+        let (rgb, a) = glowGradientSampleNim(e, clamp(cov, 0.0, 1.0))
+        cov = min(cov * gain, 1.0)
+        ga = a
+        cr = uint8(clamp(int(round(rgb[0])), 0, 255))
+        cg = uint8(clamp(int(round(rgb[1])), 0, 255))
+        cb = uint8(clamp(int(round(rgb[2])), 0, 255))
+      let op = clamp(int(round(cov * ga * float64(opBase) * 255.0)), 0, 255)
       if op <= 0: continue
       if dissolve and not dissolveKeeps(x, y, op): continue
       var px = li.img.getPixel(x - int(r.left), y - int(r.top))
       if px.a == 0: continue
-      let bl = blendRgb(smode, Rgba(r: sr, g: sg, b: sb, a: 255), px)
+      let bl = blendRgb(smode, Rgba(r: cr, g: cg, b: cb, a: 255), px)
       px.r = uint8(int(px.r) + (int(bl.r) - int(px.r)) * op div 255)
       px.g = uint8(int(px.g) + (int(bl.g) - int(px.g)) * op div 255)
       px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
@@ -2814,8 +2873,8 @@ proc applyInnerGlows*(doc: Document, index: int, li: var LayerImage,
   ## top. Softer builds from the edge inward (spread dilation and blur of
   ## the inverted shape, Size 1 taps, range stretch, center-source
   ## inversion); Precise falls linearly off the exact inside distance.
-  ## Both clip to the shape's own alpha. Solid color only; gradient paint
-  ## stays unpainted, custom contours read as linear.
+  ## Both clip to the shape's own alpha. Solid colors and gradient paint;
+  ## custom contours read as linear.
   let layer = doc.layers()[index]
   let fx = effectsOf(layer)
   if fx.isNone or not fx.get().master: return
@@ -2831,7 +2890,6 @@ proc applyInnerGlows*(doc: Document, index: int, li: var LayerImage,
   for i in countdown(effects.high, 0):
     let e = effects[i]
     if e.kind != ekInnerGlow or not e.common.enabled: continue
-    if e.glowGradient: continue
     if e.glowPrecise:
       applyInnerGlowPreciseNim(doc, index, li, canvas, e)
       continue
@@ -2881,6 +2939,7 @@ proc applyInnerGlows*(doc: Document, index: int, li: var LayerImage,
     let smode = effectBlendModeFromKey(e.common.blend)
     let dissolve = smode == bmDissolve
     let opBase = e.common.opacity
+    let gain = glowGradientGainNim(float64(e.glowRange))
     let sr = uint8(clamp(int(round(float64(e.glowColor[0]))), 0, 255))
     let sg = uint8(clamp(int(round(float64(e.glowColor[1]))), 0, 255))
     let sb = uint8(clamp(int(round(float64(e.glowColor[2]))), 0, 255))
@@ -2889,14 +2948,25 @@ proc applyInnerGlows*(doc: Document, index: int, li: var LayerImage,
         if x < int(r.left) or x >= int(r.right) or y < int(r.top) or
             y >= int(r.bottom):
           continue
-        let cov = plane[(y - y0) * pw + (x - x0)]
+        var cov = plane[(y - y0) * pw + (x - x0)]
         if cov <= 0.0: continue
-        let op = clamp(int(round(cov * float64(opBase) * 255.0)), 0, 255)
+        var cr = sr
+        var cg = sg
+        var cb = sb
+        var ga = 1.0
+        if e.glowGradient:
+          let (rgb, a) = glowGradientSampleNim(e, clamp(cov, 0.0, 1.0))
+          cov = min(cov * gain, 1.0)
+          ga = a
+          cr = uint8(clamp(int(round(rgb[0])), 0, 255))
+          cg = uint8(clamp(int(round(rgb[1])), 0, 255))
+          cb = uint8(clamp(int(round(rgb[2])), 0, 255))
+        let op = clamp(int(round(cov * ga * float64(opBase) * 255.0)), 0, 255)
         if op <= 0: continue
         if dissolve and not dissolveKeeps(x, y, op): continue
         var px = li.img.getPixel(x - int(r.left), y - int(r.top))
         if px.a == 0: continue
-        let bl = blendRgb(smode, Rgba(r: sr, g: sg, b: sb, a: 255), px)
+        let bl = blendRgb(smode, Rgba(r: cr, g: cg, b: cb, a: 255), px)
         px.r = uint8(int(px.r) + (int(bl.r) - int(px.r)) * op div 255)
         px.g = uint8(int(px.g) + (int(bl.g) - int(px.g)) * op div 255)
         px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
