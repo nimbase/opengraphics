@@ -8,15 +8,16 @@
 ## class e.g. `GsnB`) and `filterID` (4-char code or numeric).
 ##
 ## `FEid`/`FXid` global blocks cache the smart filter's unfiltered pixels
-## and mask, keyed by the placed object's id. Only the envelope is typed
-## below (identity, rect, depth); the planes stay in `raw` until filter
-## evaluation exists to use them.
+## and mask, keyed by the placed object's id. Envelope, channel slots and
+## mask all parse to typed views; only unknown compressions stay opaque.
 ## Nothing here rewrites a file; it only reads.
 
 import std/options
 
+import ./compression
 import ./descriptor
 import ./error
+import ./header
 import ./io
 import ./layers
 import ./tagged
@@ -175,14 +176,80 @@ proc hasSmartFilters*(layer: LayerRecord): bool {.inline.} =
   filtersOfLayer(layer).isSome and filtersOfLayer(layer).get().filters.len > 0
 
 type
+  FilterChannel* = object
+    ## One plane slot of an `FEid`/`FXid` item: `maxChannels + 2` follow the
+    ## depth. Absent slots stay `written == false`; present ones carry a
+    ## u16 compression word (0 raw, 1 PackBits RLE) and the plane bytes.
+    written*: bool
+    compression*: int
+    data*: Span
+
+  FilterCacheMask* = object
+    ## The item's filter mask (`extra`): grayscale plane over `rect`.
+    rect*: Rect
+    compression*: int
+    data*: Span
+
   FilterCacheItem* = object
     ## One `FEid`/`FXid` global block: the cached filter source for the
-    ## placed object `placedId`, over `rect` at `depth` bits. The RLE planes
-    ## and mask stay in `raw`; only the envelope is typed.
+    ## placed object `placedId`, over `rect` at `depth` bits. Colour planes
+    ## run from slot 0, transparency (when present) rides in a later slot,
+    ## and `mask` shows where the filters apply.
     placedId*: string
     rect*: Rect
     depth*: int
+    maxChannels*: int
+    channels*: seq[FilterChannel]
+    mask*: Option[FilterCacheMask]
     raw*: Span
+
+const
+  MaxFilterChannels* = 64
+    ## Cap on an item's channel slots, mirroring the pattern bound: corrupt
+    ## counts cannot force a large allocation.
+
+proc parseCacheBody(f: var Reader): tuple[maxch: int,
+    channels: seq[FilterChannel], mask: Option[FilterCacheMask]] =
+  ## Channel slots and mask of a cache item, read leniently: any truncation
+  ## yields the slots decoded so far (possibly none) rather than failing the
+  ## item, whose envelope already validated.
+  result = (0, @[], none(FilterCacheMask))
+  try:
+    if f.remaining < 4: return
+    let maxch = int(f.readU32BE())
+    if maxch < 0 or maxch > MaxFilterChannels: return
+    result.maxch = maxch
+    for _ in 0 ..< maxch + 2:
+      if f.remaining < 4: return
+      if f.readU32BE() == 0:
+        result.channels.add(FilterChannel(written: false, compression: 0,
+          data: toSpan("")))
+        continue
+      if f.remaining < 8: return
+      let ln = int64(f.readU64BE())
+      if ln < 2 or ln > f.remaining: return
+      var body = f.sub(ln)
+      let comp = int(body.readU16BE())
+      result.channels.add(FilterChannel(written: true, compression: comp,
+        data: body.peekRest()))
+    if f.remaining < 1: return
+    if f.readU8() == 0: return
+    if f.remaining < 16: return
+    let mtop = f.readI32BE()
+    let mleft = f.readI32BE()
+    let mbottom = f.readI32BE()
+    let mright = f.readI32BE()
+    if mtop >= mbottom or mleft >= mright: return
+    if f.remaining < 8: return
+    let mln = int64(f.readU64BE())
+    if mln < 2 or mln > f.remaining: return
+    var mbody = f.sub(mln)
+    let mcomp = int(mbody.readU16BE())
+    result.mask = some(FilterCacheMask(
+      rect: Rect(top: mtop, left: mleft, bottom: mbottom, right: mright),
+      compression: mcomp, data: mbody.peekRest()))
+  except PsdError:
+    discard
 
 proc parseFilterCache*(data: Span): Option[FilterCacheItem] =
   ## Envelope of one `FEid`/`FXid` item: a length prefix trio, the placed id
@@ -212,9 +279,8 @@ proc parseFilterCache*(data: Span): Option[FilterCacheItem] =
       let baseRel = (idAbs - data.start) + n + pad
       if data.len < baseRel + 12 + 16 + 4: continue
       var f = initReader(data.slice(baseRel, data.len))
-      discard f.readU32BE() # three opaque words
-      discard f.readU32BE()
-      discard f.readU32BE()
+      discard f.readU32BE() # item version, then the body length
+      discard f.readU64BE()
       let top = f.readI32BE()
       let left = f.readI32BE()
       let bottom = f.readI32BE()
@@ -225,9 +291,11 @@ proc parseFilterCache*(data: Span): Option[FilterCacheItem] =
           abs(int64(right) - int64(left)) > 300000:
         continue
       if depth notin [1, 8, 16, 32]: continue
+      let body = parseCacheBody(f)
       return some(FilterCacheItem(placedId: idBytes,
         rect: Rect(top: top, left: left, bottom: bottom, right: right),
-        depth: depth, raw: data))
+        depth: depth, maxChannels: body.maxch, channels: body.channels,
+        mask: body.mask, raw: data))
     none(FilterCacheItem)
   except PsdError:
     none(FilterCacheItem)
@@ -246,3 +314,29 @@ proc placedFilterCache*(blocks: openArray[TaggedBlock],
   for it in filterCacheItems(blocks):
     if it.placedId == placedId: return some(it)
   none(FilterCacheItem)
+
+proc filterChannelPlane*(ch: FilterChannel, w, h, depth: int,
+    limits = defaultLimits()): Option[string] =
+  ## Decoded plane bytes (`w * h` samples, big-endian) or `none` when the
+  ## slot is absent, truncated or compressed unknown. Raw copies out; RLE
+  ## channels carry a u32 row-count table (PSB width even in PSD) ahead of
+  ## the PackBits rows. Depths 1/8/16/32 only.
+  if not ch.written or w <= 0 or h <= 0: return none(string)
+  if depth notin [1, 8, 16, 32]: return none(string)
+  try:
+    case ch.compression
+    of 0:
+      let bpp = if depth == 1: 0 else: depth div 8
+      let need =
+        if depth == 1: ((w + 7) div 8) * h
+        else: w * h * bpp
+      limits.checkDecoded(int64(need), "filter cache plane")
+      if ch.data.len < need: return none(string)
+      some(ch.data.head(need).clone)
+    of 1:
+      let layout = PlaneLayout(planes: 1, width: w, height: h,
+        depth: depth, version: Version.Psb)
+      some(decodePlanes(Rle, ch.data, layout, limits))
+    else: none(string)
+  except PsdError:
+    none(string)

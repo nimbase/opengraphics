@@ -164,3 +164,116 @@ suite "smartfilters: filter cache envelope":
     let blocks = @[newTaggedBlock("FEid", "\x00\x01\x02"),
       newTaggedBlock("FEid", cachePayload("abc-123", 0, 0, 10, 20, 8))]
     check filterCacheItems(blocks).len == 1
+
+proc cacheChannel(written: bool, comp: int, data: string): string =
+  var w = initWriter()
+  w.putU32(if written: 1'u32 else: 0'u32)
+  if written:
+    var body = initWriter()
+    body.putU16(uint16(comp))
+    body.put(data)
+    let s = body.toString()
+    w.putU64(uint64(s.len))
+    w.put(s)
+  w.toString()
+
+proc cachePayloadFull(uuid: string, top, left, bottom, right: int32,
+    depth: uint32, maxch: int, channels: seq[string],
+    maskRect = none(array[4, int32]), maskComp = 0,
+    maskData = ""): string =
+  ## Complete cache item: header + id + version + body (rect, depth,
+  ## channel slots, mask flag).
+  var inner = initWriter()
+  inner.putU8(uint8(uuid.len))
+  inner.put(uuid)
+  if ((1 + uuid.len) and 1) == 1: inner.putU8(0)
+  inner.putU32(1) # item version
+  var body = initWriter()
+  body.putI32(top)
+  body.putI32(left)
+  body.putI32(bottom)
+  body.putI32(right)
+  body.putU32(depth)
+  body.putU32(uint32(maxch))
+  for c in channels: body.put(c)
+  let bs = body.toString()
+  inner.putU64(uint64(bs.len))
+  inner.put(bs)
+  if maskRect.isSome:
+    inner.putU8(1)
+    let r = maskRect.get()
+    inner.putI32(r[0])
+    inner.putI32(r[1])
+    inner.putI32(r[2])
+    inner.putI32(r[3])
+    var mb = initWriter()
+    mb.putU16(uint16(maskComp))
+    mb.put(maskData)
+    let ms = mb.toString()
+    inner.putU64(uint64(ms.len))
+    inner.put(ms)
+  else:
+    inner.putU8(0)
+  let s = inner.toString()
+  var w = initWriter()
+  w.putU32(1) # outer version
+  w.putU32(0)
+  w.putU32(uint32(s.len))
+  w.put(s)
+  w.toString()
+
+suite "smartfilters: filter cache planes":
+  test "raw channels and mask decode":
+    let r = cacheChannel(true, 0, "\x01\x02")
+    let data = cachePayloadFull("tile-1", 0, 0, 1, 2, 8, 1,
+      @[r, r, r], maskRect = some([0'i32, 0, 1, 2]), maskComp = 0,
+      maskData = "\xFF\x80")
+    let it = parseFilterCache(spanOf(data))
+    check it.isSome
+    check it.get().maxChannels == 1
+    check it.get().channels.len == 3
+    check it.get().channels[0].written
+    check it.get().channels[0].compression == 0
+    let pl = filterChannelPlane(it.get().channels[0], 2, 1, 8)
+    check pl.isSome
+    check pl.get() == "\x01\x02"
+    check it.get().mask.isSome
+    check it.get().mask.get().rect.right == 2'i32
+    let mp = filterChannelPlane(FilterChannel(written: true, compression: 0,
+      data: it.get().mask.get().data), 2, 1, 8)
+    check mp.isSome
+    check mp.get() == "\xFF\x80"
+
+  test "rle channel decodes packbits rows":
+    # u32 row table, then a literal run of two bytes.
+    var cw = initWriter()
+    cw.putU32(3)
+    cw.put("\x01\xAB\xCD")
+    let r = cacheChannel(true, 1, cw.toString())
+    let data = cachePayloadFull("tile-2", 0, 0, 1, 2, 8, 0,
+      @[r, cacheChannel(false, 0, "")])
+    let it = parseFilterCache(spanOf(data))
+    check it.isSome
+    check it.get().channels.len == 2
+    let pl = filterChannelPlane(it.get().channels[0], 2, 1, 8)
+    check pl.isSome
+    check pl.get() == "\xAB\xCD"
+
+  test "absent slots and unknown compression decode to none":
+    let data = cachePayloadFull("tile-3", 0, 0, 1, 1, 8, 0,
+      @[cacheChannel(false, 0, ""), cacheChannel(true, 9, "\x00")])
+    let it = parseFilterCache(spanOf(data))
+    check it.isSome
+    check it.get().mask.isNone
+    check filterChannelPlane(it.get().channels[0], 1, 1, 8).isNone
+    check filterChannelPlane(it.get().channels[1], 1, 1, 8).isNone
+    check filterChannelPlane(it.get().channels[0], 0, 1, 8).isNone
+    check filterChannelPlane(it.get().channels[0], 1, 1, 7).isNone
+
+  test "truncated channels keep the envelope":
+    # Envelope valid, channel count absurd: slots come back empty.
+    let data = cachePayload("abc-123", 0, 0, 10, 20, 16)
+    let it = parseFilterCache(spanOf(data))
+    check it.isSome
+    check it.get().channels.len == 0
+    check it.get().mask.isNone

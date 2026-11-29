@@ -200,8 +200,9 @@ compositor catching up with the model, plus write-side authoring.
   modern, curves, exposure, channel mixer, black & white, photo filter,
   gradient map, color balance, selective color, hue/saturation, vibrance;
   color lookup stays transparent, its profile payload carries no table)
-- [ ] Smart-filter stacks evaluated (params are parsed; `FEid`/`FXid` envelope
-  parsed — placed id, rect, depth — planes stay raw until evaluation exists)
+- [ ] Smart-filter stacks evaluated (params are parsed; `FEid`/`FXid`
+  items decoded to planes + mask — stored pixels already carry the
+  filters, so evaluation needs the unfiltered source and mask mixing)
 - [ ] Gradient/pattern fills regenerated from descriptors
 - [ ] Knockout (`knko` is parsed, not applied) and a bitmap-1 polarity oracle
   against Photoshop-written bytes
@@ -214,9 +215,9 @@ compositor catching up with the model, plus write-side authoring.
 - [x] `GrFl`/`PtFl` fill content
 - [x] Indexed/Lab previews, multichannel fallback
 - [x] Guides, comps, duotone, channel names, notes
-- [x] `FEid`/`FXid` envelope (placed id, rect, depth) and book-ink preview wiring
-- [ ] `FEid`/`FXid` plane decoding (the wire layout lives in an external
-  crate); sound annotations stay carried raw, nothing to render
+- [x] `FEid`/`FXid` items (placed id, rect, depth, channel slots, mask)
+  and book-ink preview wiring; sound annotations stay carried raw,
+  nothing to render
 
 ### Write-side authoring
 - [x] PSD write done; unmodified files round-trip byte for byte
