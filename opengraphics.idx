@@ -1,0 +1,2 @@
+nimTitle	opengraphics	opengraphics.html	module opengraphics		0
+nim	add	opengraphics.html#add,int,int	proc add(x, y: int): int		5
