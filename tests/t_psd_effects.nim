@@ -246,6 +246,66 @@ suite "effects: lfx2 descriptor":
     discard d2.add("FrFX", descriptorValue(fr2))
     check parseLfx2(lfx2Payload(d2)).get().effects[0].strokePattern
 
+  test "gradient overlay parses stops and scalars":
+    var stop = newDescriptor("Clrt")
+    var clr = newDescriptor("RGBC")
+    discard clr.add("Rd  ", doubleValue(0.0))
+    discard clr.add("Grn ", doubleValue(0.0))
+    discard clr.add("Bl  ", doubleValue(0.0))
+    discard stop.add("Clr ", descriptorValue(clr))
+    discard stop.add("Lctn", intValue(0))
+    var stop2 = newDescriptor("Clrt")
+    var clr2 = newDescriptor("RGBC")
+    discard clr2.add("Rd  ", doubleValue(255.0))
+    discard clr2.add("Grn ", doubleValue(255.0))
+    discard clr2.add("Bl  ", doubleValue(255.0))
+    discard stop2.add("Clr ", descriptorValue(clr2))
+    discard stop2.add("Lctn", intValue(4096))
+    var ostop = newDescriptor("TrnS")
+    discard ostop.add("Opct", unitFloatValue("#Prc", 50.0))
+    discard ostop.add("Lctn", intValue(2048))
+    var grad = newDescriptor("Grdn")
+    discard grad.add("Clrt", listValue(@[descriptorValue(stop),
+      descriptorValue(stop2)]))
+    discard grad.add("TrnS", listValue(@[descriptorValue(ostop)]))
+    var gr = newDescriptor("GrFl")
+    discard gr.add("enab", boolValue(true))
+    discard gr.add("Grad", descriptorValue(grad))
+    discard gr.add("Type", enumValue("GrdT", "Rdl "))
+    discard gr.add("Angl", unitFloatValue("#Ang", 30.0))
+    discard gr.add("Scl ", unitFloatValue("#Prc", 50.0))
+    discard gr.add("Rvrs", boolValue(true))
+    var d = newDescriptor("null")
+    discard d.add("GrFl", descriptorValue(gr))
+    let e = parseLfx2(lfx2Payload(d)).get().effects[0]
+    check e.kind == ekGradientOverlay
+    check e.gradStops.len == 2
+    check e.gradStops[0].pos == 0.0f32
+    check e.gradStops[1].r == 255.0f32
+    check e.gradOpacity.len == 1
+    check abs(e.gradOpacity[0].op - 0.5f32) < 1e-6
+    check e.gradStyle == "Rdl "
+    check e.gradAngle == 30.0f32
+    check abs(e.gradScale - 0.5f32) < 1e-6
+    check e.gradReverse
+    check e.gradAlign
+    check not e.gradDither
+
+  test "gradient overlay defaults to a linear black-white gradient":
+    var gr = newDescriptor("GrFl")
+    discard gr.add("enab", boolValue(true))
+    var d = newDescriptor("null")
+    discard d.add("GrFl", descriptorValue(gr))
+    let e = parseLfx2(lfx2Payload(d)).get().effects[0]
+    check e.gradStops.len == 0
+    check e.gradOpacity.len == 0
+    check e.gradStyle == ""
+    check e.gradAngle == 90.0f32
+    check e.gradScale == 1.0f32
+    check not e.gradReverse
+    check e.gradAlign
+    check e.gradOffsetX == 0.0f32
+
   test "short payload stays none, not a crash":
     check parseLfx2(Span(src: newStringSource("\x00\x01"),
       start: 0, stop: 2)).isNone

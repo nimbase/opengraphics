@@ -982,6 +982,127 @@ proc gradientSampleNim(stops: openArray[GradientStop],
         a[2] + (b[2] - a[2]) * k]
   stops[^1].rgb
 
+proc gradientUnitsNim(angleDeg, w, h: float64): tuple[chord, len: float64] =
+  ## Ellipse-norm length and chord span for the effect gradient geometry.
+  ## Ports the reference `gradient_units`: length is the bounds extent along
+  ## the angle, chord the centre chord through the bounds.
+  let a = angleDeg * PI / 180.0
+  let (s, c) = (sin(a), cos(a))
+  let len = max(sqrt((c * w) * (c * w) + (s * h) * (s * h)), 1.0)
+  let chord = max(min(w / max(abs(c), 1e-6), h / max(abs(s), 1e-6)), 1.0)
+  (chord, len)
+
+proc gradientLayoutNim(style: string, angle, scale: float64,
+    ox, oy: float64, fx0, fy0, fx1, fy1: float64):
+    tuple[angle, scale, ox, oy: float64] =
+  ## Snap Linear/Reflected end points to the pixel grid like Photoshop.
+  ## Ports `fill_layout::gradient_layout`; other styles pass through.
+  if style != "" and style != "Lnr " and style != "Rflc":
+    return (angle, scale, ox, oy)
+  if not (angle == angle and scale == scale and ox == ox and oy == oy):
+    return (angle, scale, ox, oy)
+  let w = max(float64(fx1 - fx0), 1.0)
+  let h = max(float64(fy1 - fy0), 1.0)
+  let cx = fx0 + w / 2.0 + ox * w
+  let cy = fy0 + h / 2.0 + oy * h
+  let chordOf = proc(a: float64): float64 =
+    let (s, cc) = (sin(a), cos(a))
+    max(min(w / max(abs(cc), 1e-6), h / max(abs(s), 1e-6)), 1.0)
+  let a = angle * PI / 180.0
+  let sc = max(scale, 1e-3)
+  let half = chordOf(a) * sc / 2.0
+  let (s, c) = (sin(a), cos(a))
+  let (dx, dy) = (c * half, -s * half)
+  let snap = proc(v: float64): float64 = floor(v + 1e-4)
+  let ex = snap(cx + dx)
+  let ey = snap(cy + dy)
+  var sx, sy, mx, my: float64
+  if style == "Rflc":
+    sx = cx
+    sy = cy
+    mx = cx
+    my = cy
+  else:
+    sx = snap(cx - dx)
+    sy = snap(cy - dy)
+    mx = (sx + ex) / 2.0
+    my = (sy + ey) / 2.0
+  let vx = ex - sx
+  let vy = ey - sy
+  let ln = sqrt(vx * vx + vy * vy)
+  if ln < 0.5:
+    return (angle, scale, ox, oy)
+  let a2 = arctan2(-vy, vx)
+  let span = if style == "Rflc": 2.0 * ln else: ln
+  let scale2 = span / chordOf(a2)
+  (a2 * 180.0 / PI, scale2, ox + (mx - cx) / w, oy + (my - cy) / h)
+
+proc gradientTNim(style: string, angle, scale: float64, reverse: bool,
+    ox, oy: float64, fx0, fy0, fx1, fy1, x, y: float64): float64 =
+  ## Gradient parameter 0..1 for pixel centre (x, y) inside the frame.
+  ## Ports the reference `gradient_t`, including the half-pixel corner
+  ## sampling for Linear/Reflected.
+  let w = max(float64(fx1 - fx0), 1.0)
+  let h = max(float64(fy1 - fy0), 1.0)
+  let cx = fx0 + w / 2.0 + ox * w
+  let cy = fy0 + h / 2.0 + oy * h
+  let a = angle * PI / 180.0
+  let (s, c) = (sin(a), cos(a))
+  let dx = x - cx
+  let dy = y - cy
+  let along = dx * c - dy * s
+  let across = dx * s + dy * c
+  let (chord, ln) = gradientUnitsNim(angle, w, h)
+  let sc = max(scale, 1e-3)
+  let (chordS, lenS) = (chord * sc, ln * sc)
+  let corner = 0.5 * (c - s)
+  var t =
+    if style == "Rdl ": sqrt(dx * dx + dy * dy) / (lenS / 2.0)
+    elif style == "Dmnd": (abs(along) + abs(across)) / (lenS / 2.0)
+    elif style == "Angl":
+      remEuclidNim((a - arctan2(-dy, dx)) / (2.0 * PI), 1.0)
+    elif style == "Rflc": abs((along - corner) / (chordS / 2.0))
+    else: (along - corner) / chordS + 0.5
+  t = clamp(t, 0.0, 1.0)
+  if reverse: 1.0 - t else: t
+
+proc sampleStopsNim(stops: openArray[tuple[pos: float32, r, g, b: float32]],
+    t: float64): array[3, float64] =
+  ## Sorted linear stop sampling for effect gradients, 0..255 RGB.
+  if stops.len == 0:
+    return [t * 255.0, t * 255.0, t * 255.0]
+  var lo = 0
+  var hi = stops.len
+  # Stops arrive in file order; insertion order is usually sorted already.
+  if t <= float64(stops[0].pos):
+    return [float64(stops[0].r), float64(stops[0].g), float64(stops[0].b)]
+  if t >= float64(stops[^1].pos):
+    return [float64(stops[^1].r), float64(stops[^1].g),
+      float64(stops[^1].b)]
+  for i in 0 ..< stops.len - 1:
+    if t <= float64(stops[i + 1].pos):
+      let denom = float64(stops[i + 1].pos) - float64(stops[i].pos)
+      let k = if denom > 0.0: (t - float64(stops[i].pos)) / denom else: 0.0
+      let a0 = stops[i]
+      let b0 = stops[i + 1]
+      return [float64(a0.r) + (float64(b0.r) - float64(a0.r)) * k,
+        float64(a0.g) + (float64(b0.g) - float64(a0.g)) * k,
+        float64(a0.b) + (float64(b0.b) - float64(a0.b)) * k]
+  [float64(stops[^1].r), float64(stops[^1].g), float64(stops[^1].b)]
+
+proc sampleOpacityNim(stops: openArray[tuple[pos: float32, op: float32]],
+    t: float64): float64 =
+  if stops.len == 0: return 1.0
+  if stops.len == 1 or t <= float64(stops[0].pos): return float64(stops[0].op)
+  if t >= float64(stops[^1].pos): return float64(stops[^1].op)
+  for i in 0 ..< stops.len - 1:
+    if t <= float64(stops[i + 1].pos):
+      let denom = float64(stops[i + 1].pos) - float64(stops[i].pos)
+      let k = if denom > 0.0: (t - float64(stops[i].pos)) / denom else: 0.0
+      return float64(stops[i].op) +
+        (float64(stops[i + 1].op) - float64(stops[i].op)) * k
+  float64(stops[^1].op)
+
 proc curvesTablesFor*(adj: Adjustment): CurvesTables =
   ## 8-bit RGB Curves tables: each channel snapped to a whole level, then the
   ## master at that level, as Photoshop does.
@@ -1821,6 +1942,56 @@ proc applyColorOverlays*(doc: Document, index: int, li: var LayerImage) =
         px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
         li.img.setPixel(x, y, px)
 
+proc applyGradientOverlays*(doc: Document, index: int, li: var LayerImage) =
+  ## Tint one layer's pixels in place with its enabled gradient overlays,
+  ## first listed on top. Per-pixel gradient color sampled in document
+  ## coordinates against the layer rect, blended like a color overlay with
+  ## the opacity stops folding into the per-pixel mix. Alpha preserved.
+  let layer = doc.layers()[index]
+  let fx = effectsOf(layer)
+  if fx.isNone or not fx.get().master: return
+  if li.img.isEmpty(): return
+  let r = layer.rect
+  for i in countdown(fx.get().effects.high, 0):
+    let e = fx.get().effects[i]
+    if e.kind != ekGradientOverlay or not e.common.enabled: continue
+    let smode =
+      if e.common.blend.len == 0: bmNormal
+      else: effectBlendModeFromKey(e.common.blend)
+    let opCommon = float64(e.common.opacity)
+    if opCommon <= 0.0: continue
+    let fx0 = float64(r.left)
+    let fy0 = float64(r.top)
+    let fx1 = float64(r.right)
+    let fy1 = float64(r.bottom)
+    let lay = gradientLayoutNim(e.gradStyle, float64(e.gradAngle),
+      float64(e.gradScale), float64(e.gradOffsetX), float64(e.gradOffsetY),
+      fx0, fy0, fx1, fy1)
+    for y in 0 ..< li.img.height:
+      for x in 0 ..< li.img.width:
+        var px = li.img.getPixel(x, y)
+        if px.a == 0: continue
+        let gx = float64(int(r.left) + x) + 0.5
+        let gy = float64(int(r.top) + y) + 0.5
+        let t = gradientTNim(e.gradStyle, lay.angle, lay.scale,
+          e.gradReverse, lay.ox, lay.oy, fx0, fy0, fx1, fy1, gx, gy)
+        let rgb =
+          if e.gradStops.len == 0:
+            [t * 255.0, t * 255.0, t * 255.0]
+          else:
+            sampleStopsNim(e.gradStops, t)
+        let ga = sampleOpacityNim(e.gradOpacity, t)
+        let op = clamp(int(round(opCommon * ga * 255.0)), 0, 255)
+        if op <= 0: continue
+        let sr = uint8(clamp(int(round(rgb[0])), 0, 255))
+        let sg = uint8(clamp(int(round(rgb[1])), 0, 255))
+        let sb = uint8(clamp(int(round(rgb[2])), 0, 255))
+        let bl = blendRgb(smode, Rgba(r: sr, g: sg, b: sb, a: 255), px)
+        px.r = uint8(int(px.r) + (int(bl.r) - int(px.r)) * op div 255)
+        px.g = uint8(int(px.g) + (int(bl.g) - int(px.g)) * op div 255)
+        px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
+        li.img.setPixel(x, y, px)
+
 proc applyInnerGlows*(doc: Document, index: int, li: var LayerImage,
     canvas: ImageBuf) =
   ## Tint one layer's pixels with its enabled inner glows, first listed on
@@ -2125,6 +2296,7 @@ proc renderSiblings(doc: Document, nodes: seq[LayerNode], canvas: var ImageBuf,
         applyAdjustmentLayer(doc, idx, canvas, groupOpacity, base)
         continue
       var li = doc.layerImage(idx)
+      applyGradientOverlays(doc, idx, li)
       applyColorOverlays(doc, idx, li)
       applyInnerGlows(doc, idx, li, canvas)
       applyInnerShadows(doc, idx, li, canvas)

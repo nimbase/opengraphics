@@ -51,13 +51,24 @@ type
       glowCenter*: bool ## inner only: `glwS` SrcC paints from the center
     of ekColorOverlay:
       overlayColor*: array[3, float32] ## 0..255 RGB (`Clr `, black when absent)
+    of ekGradientOverlay:
+      gradStops*: seq[tuple[pos: float32, r, g, b: float32]] ## color stops, pos 0..1
+      gradOpacity*: seq[tuple[pos: float32, op: float32]] ## opacity stops, 0..1
+      gradStyle*: string ## `Type` value id: "Rdl ", "Angl", "Rflc", "Dmnd", else linear
+      gradAngle*: float32 ## `Angl` degrees, default 90
+      gradScale*: float32 ## `Scl ` fraction, default 1
+      gradReverse*: bool ## `Rvrs`
+      gradAlign*: bool ## `Algn`, default true
+      gradOffsetX*: float32 ## `Ofst Hrzn` fraction
+      gradOffsetY*: float32 ## `Ofst Vrtc` fraction
+      gradDither*: bool ## `Dthr`; parsed, no render effect yet
     of ekStroke:
       strokeSize*: float32 ## `Sz  ` in px, default 3
       strokePosition*: string ## "Outs", "InsF" or "CtrF" (`Styl`, default outside)
       strokeColor*: array[3, float32] ## 0..255 RGB (`Clr `, black when absent)
       strokeGradient*: bool ## `Grad` paint present; gradient strokes stay unpainted
       strokePattern*: bool ## `Ptrn` paint present; pattern strokes stay unpainted
-    of ekBevelEmboss, ekSatin, ekGradientOverlay,
+    of ekBevelEmboss, ekSatin,
         ekPatternOverlay, ekUnknown:
       discard
 
@@ -166,6 +177,56 @@ proc parseOne(key: string, d: Descriptor): Option[Effect] =
       col = [cc.getDouble("Rd  ", 0.0).float32,
         cc.getDouble("Grn ", 0.0).float32, cc.getDouble("Bl  ", 0.0).float32]
     some(Effect(raw: d, key: key, kind: k, common: c, overlayColor: col))
+  of ekGradientOverlay:
+    var stops: seq[tuple[pos: float32, r, g, b: float32]] = @[]
+    var ostop: seq[tuple[pos: float32, op: float32]] = @[]
+    let gd = d.getDescriptor("Grad")
+    if gd.isSome:
+      let g = gd.get()
+      for it in g.items:
+        if it.value.kind != vList: continue
+        for sv in it.value.items:
+          let sd =
+            if sv.kind == vDescriptor: sv.descriptor
+            elif sv.kind == vGlobalObject: sv.globalObject
+            else: continue
+          let loc = sd.get("Lctn")
+          if loc.isNone or loc.get().kind != vInteger: continue
+          let pos = float32(loc.get().integer) / 4096.0f32
+          let cc = sd.getDescriptor("Clr ")
+          if cc.isSome and cc.get().classId.asString() == "RGBC":
+            let cdesc = cc.get()
+            stops.add((pos, cdesc.getDouble("Rd  ", 0.0).float32,
+              cdesc.getDouble("Grn ", 0.0).float32,
+              cdesc.getDouble("Bl  ", 0.0).float32))
+            continue
+          let op = sd.get("Opct")
+          if op.isSome and op.get().kind == vUnitFloat:
+            ostop.add((pos, float32(op.get().floatUnitValue / 100.0)))
+    let ty = d.get("Type")
+    let styleId =
+      if ty.isSome and ty.get().kind == vEnumerated: ty.get().valueId.asString()
+      else: ""
+    let ofs = d.getDescriptor("Ofst")
+    var ox = 0.0f32
+    var oy = 0.0f32
+    if ofs.isSome:
+      let o = ofs.get()
+      let hx = o.get("Hrzn")
+      if hx.isSome and hx.get().kind == vUnitFloat:
+        ox = float32(hx.get().floatUnitValue / 100.0)
+      let vy = o.get("Vrtc")
+      if vy.isSome and vy.get().kind == vUnitFloat:
+        oy = float32(vy.get().floatUnitValue / 100.0)
+    some(Effect(raw: d, key: key, kind: k, common: c,
+      gradStops: stops, gradOpacity: ostop,
+      gradStyle: styleId,
+      gradAngle: numOf(d, "Angl", 90.0),
+      gradScale: numOf(d, "Scl ", 100.0) / 100.0f32,
+      gradReverse: d.getBool("Rvrs", false),
+      gradAlign: d.getBool("Algn", true),
+      gradOffsetX: ox, gradOffsetY: oy,
+      gradDither: d.getBool("Dthr", false)))
   of ekStroke:
     var col = [0.0f32, 0.0f32, 0.0f32]
     let cd = d.getDescriptor("Clr ")

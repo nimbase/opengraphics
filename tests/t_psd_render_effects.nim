@@ -576,3 +576,101 @@ test "disabled stroke paints nothing":
   let doc = docOfFx(@[pxLayer("blk", 3, 3, 4, 4, 0, 0, 0,
     extra = @[("lfx2", fx)])], 7, 7)
   check renderDocument(doc).getPixel(1, 1).a == 0
+
+# --- gradient overlay --------------------------------------------------------
+
+proc gradientFx(style: string, angle, scale: float64,
+    stops: seq[tuple[pos: float64, r, g, b: float64]],
+    ostop: seq[tuple[pos: float64, op: float64]] = @[],
+    reverse = false, opacity = 100.0, blend = "Nrml",
+    enabled = true): seq[byte] =
+  var grad = newDescriptor("Grdn")
+  var clrs: seq[Value] = @[]
+  for s in stops:
+    var stop = newDescriptor("Clrt")
+    var clr = newDescriptor("RGBC")
+    discard clr.add("Rd  ", doubleValue(s.r))
+    discard clr.add("Grn ", doubleValue(s.g))
+    discard clr.add("Bl  ", doubleValue(s.b))
+    discard stop.add("Clr ", descriptorValue(clr))
+    discard stop.add("Lctn", intValue(int32(s.pos * 4096.0)))
+    clrs.add(descriptorValue(stop))
+  if clrs.len > 0:
+    discard grad.add("Clrt", listValue(clrs))
+  var ops: seq[Value] = @[]
+  for o in ostop:
+    var stop = newDescriptor("TrnS")
+    discard stop.add("Opct", unitFloatValue("#Prc", o.op * 100.0))
+    discard stop.add("Lctn", intValue(int32(o.pos * 4096.0)))
+    ops.add(descriptorValue(stop))
+  if ops.len > 0:
+    discard grad.add("TrnS", listValue(ops))
+  var gr = newDescriptor("GrFl")
+  discard gr.add("enab", boolValue(enabled))
+  discard gr.add("Md  ", enumValue("BlnM", blend))
+  discard gr.add("Opct", unitFloatValue("#Prc", opacity))
+  if style.len > 0:
+    discard gr.add("Type", enumValue("GrdT", style))
+  discard gr.add("Angl", unitFloatValue("#Ang", angle))
+  discard gr.add("Scl ", unitFloatValue("#Prc", scale * 100.0))
+  if reverse:
+    discard gr.add("Rvrs", boolValue(true))
+  discard gr.add("Grad", descriptorValue(grad))
+  var top = newDescriptor("null")
+  discard top.add("GrFl", descriptorValue(gr))
+  var w = initWriter()
+  w.putU32(0)
+  w.putU32(16)
+  w.writeDescriptorBody(top)
+  let s = w.toString()
+  spanBytes(Span(src: newStringSource(s), start: 0, stop: s.len))
+
+test "linear gradient overlay spans the layer":
+  # Black to white at angle 0 over a 5x1 layer: t hits 0, .2, .4, .6, .8.
+  let fx = gradientFx("", 0, 1, @[(0.0, 0.0, 0.0, 0.0),
+    (1.0, 255.0, 255.0, 255.0)])
+  let doc = docOfFx(@[pxLayer("wht", 0, 0, 1, 5, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 5, 1)
+  let img = renderDocument(doc)
+  check img.getPixel(0, 0) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(1, 0) == Rgba(r: 51, g: 51, b: 51, a: 255)
+  check img.getPixel(2, 0) == Rgba(r: 102, g: 102, b: 102, a: 255)
+  check img.getPixel(3, 0) == Rgba(r: 153, g: 153, b: 153, a: 255)
+  check img.getPixel(4, 0) == Rgba(r: 204, g: 204, b: 204, a: 255)
+
+test "reversed gradient overlay mirrors":
+  let fx = gradientFx("", 0, 1, @[(0.0, 0.0, 0.0, 0.0),
+    (1.0, 255.0, 255.0, 255.0)], reverse = true)
+  let doc = docOfFx(@[pxLayer("wht", 0, 0, 1, 5, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 5, 1)
+  let img = renderDocument(doc)
+  check img.getPixel(0, 0) == Rgba(r: 255, g: 255, b: 255, a: 255)
+  check img.getPixel(4, 0) == Rgba(r: 51, g: 51, b: 51, a: 255)
+
+test "radial gradient overlay centers on the layer":
+  let fx = gradientFx("Rdl ", 90, 1, @[(0.0, 0.0, 0.0, 0.0),
+    (1.0, 255.0, 255.0, 255.0)])
+  let doc = docOfFx(@[pxLayer("wht", 0, 0, 5, 5, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 5, 5)
+  let img = renderDocument(doc)
+  check img.getPixel(2, 2) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(0, 2) == Rgba(r: 204, g: 204, b: 204, a: 255)
+  check img.getPixel(1, 2) == Rgba(r: 102, g: 102, b: 102, a: 255)
+
+test "opacity stops fade the gradient":
+  let fx = gradientFx("", 0, 1, @[(0.0, 0.0, 0.0, 0.0),
+    (1.0, 255.0, 255.0, 255.0)], @[(0.0, 1.0), (1.0, 0.0)])
+  let doc = docOfFx(@[pxLayer("wht", 0, 0, 1, 5, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 5, 1)
+  let img = renderDocument(doc)
+  check img.getPixel(0, 0) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(1, 0) == Rgba(r: 92, g: 92, b: 92, a: 255)
+  check img.getPixel(4, 0) == Rgba(r: 245, g: 245, b: 245, a: 255)
+
+test "disabled gradient overlay paints nothing":
+  let fx = gradientFx("", 0, 1, @[(0.0, 0.0, 0.0, 0.0),
+    (1.0, 255.0, 255.0, 255.0)], enabled = false)
+  let doc = docOfFx(@[pxLayer("wht", 0, 0, 1, 5, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 5, 1)
+  check renderDocument(doc).getPixel(0, 0) ==
+    Rgba(r: 255, g: 255, b: 255, a: 255)
