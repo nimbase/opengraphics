@@ -211,11 +211,13 @@ test "glow defaults to screen at 75 percent":
     extra = @[("lfx2", fx)])], 3, 1)
   check renderDocument(doc).getPixel(1, 0).a > 0
 
-test "precise glow stays unpainted":
+test "precise glow paints the hard edge":
+  # A 1px layer with a size-2 precise glow: the adjacent pixel is inside
+  # the solid part of the falloff, so it paints opaque.
   let fx = glowFx(2, 0, 0.5, [0.0, 0, 0], blend = "Nrml", precise = true)
   let doc = docOfFx(@[pxLayer("blk", 0, 0, 1, 1, 0, 0, 0,
     extra = @[("lfx2", fx)])], 3, 1)
-  check renderDocument(doc).getPixel(1, 0).a == 0
+  check renderDocument(doc).getPixel(1, 0) == Rgba(r: 0, g: 0, b: 0, a: 170)
 
 test "gradient glow stays unpainted":
   let fx = glowFx(2, 0, 0.5, [0.0, 0, 0], blend = "Nrml", gradient = true)
@@ -396,12 +398,13 @@ test "inner glow size one uses the narrow falloff":
   check img.getPixel(2, 2) == Rgba(r: 255, g: 255, b: 255, a: 255)
   check img.getPixel(2, 1) == Rgba(r: 255, g: 127, b: 127, a: 255)
 
-test "inner glow precise stays unpainted":
+test "inner glow precise paints the edge":
+  # Size-2 precise red glow on white: the edge pixel takes the falloff.
   let fx = innerGlowFx(2, 0, 0.5, [255.0, 0, 0], precise = true)
   let doc = docOfFx(@[pxLayer("wht", 1, 1, 4, 4, 255, 255, 255,
     extra = @[("lfx2", fx)])], 5, 5)
   check renderDocument(doc).getPixel(2, 1) ==
-    Rgba(r: 255, g: 255, b: 255, a: 255)
+    Rgba(r: 255, g: 85, b: 85, a: 255)
 
 test "inner glow gradient stays unpainted":
   let fx = innerGlowFx(2, 0, 0.5, [255.0, 0, 0], gradient = true)
@@ -1011,3 +1014,44 @@ test "disabled bevel paints nothing":
     extra = @[("lfx2", fx)])], 9, 7)
   check renderDocument(doc).getPixel(4, 2) ==
     Rgba(r: 128, g: 128, b: 128, a: 255)
+
+# --- precise glows ---------------------------------------------------------------
+
+test "precise outer glow falls linearly off the edge":
+  let fx = glowFx(3, 0, 0.5, [0.0, 0, 0], precise = true)
+  let doc = docOfFx(@[
+    pxLayer("bg", 0, 0, 11, 11, 255, 255, 255),
+    pxLayer("wht", 4, 4, 7, 7, 255, 255, 255,
+      extra = @[("lfx2", fx)])], 11, 11)
+  let img = renderDocument(doc)
+  check img.getPixel(3, 5) == Rgba(r: 64, g: 64, b: 64, a: 255)
+  check img.getPixel(2, 5) == Rgba(r: 127, g: 127, b: 127, a: 255)
+  check img.getPixel(1, 5) == Rgba(r: 191, g: 191, b: 191, a: 255)
+  check img.getPixel(5, 5) == Rgba(r: 255, g: 255, b: 255, a: 255)
+
+test "precise outer glow holds the spread solid":
+  let fx = glowFx(5, 0.4, 0.5, [0.0, 0, 0], precise = true)
+  let doc = docOfFx(@[
+    pxLayer("bg", 0, 0, 13, 13, 255, 255, 255),
+    pxLayer("wht", 5, 5, 8, 8, 255, 255, 255,
+      extra = @[("lfx2", fx)])], 13, 13)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 6) == Rgba(r: 127, g: 127, b: 127, a: 255)
+  check img.getPixel(3, 6) == Rgba(r: 0, g: 0, b: 0, a: 255)
+
+test "precise inner glow ramps inward":
+  let fx = innerGlowFx(3, 0, 0.5, [0.0, 0, 0], precise = true)
+  let doc = docOfFx(@[pxLayer("wht", 1, 1, 8, 8, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 9, 9)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 4) == Rgba(r: 64, g: 64, b: 64, a: 255)
+  check img.getPixel(2, 4) == Rgba(r: 127, g: 127, b: 127, a: 255)
+  check img.getPixel(4, 4) == Rgba(r: 255, g: 255, b: 255, a: 255)
+
+test "precise inner glow center source inverts":
+  let fx = innerGlowFx(3, 0, 0.5, [0.0, 0, 0], center = true, precise = true)
+  let doc = docOfFx(@[pxLayer("wht", 1, 1, 8, 8, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 9, 9)
+  let img = renderDocument(doc)
+  check img.getPixel(1, 4) == Rgba(r: 191, g: 191, b: 191, a: 255)
+  check img.getPixel(4, 4) == Rgba(r: 0, g: 0, b: 0, a: 255)

@@ -1833,11 +1833,213 @@ proc applyDropShadows*(doc: Document, index: int, li: LayerImage,
         compositeOver(dp, src, smode, op, 255)
         canvas.setPixel(x, y, dp)
 
+proc preciseGlowCovNim*(d, solid, soft, range: float64): float64 =
+  ## Precise-technique glow coverage from the edge distance `d` (the field
+  ## value plus half a pixel). Linear falloff from full strength at the
+  ## solid edge to zero `size + 1` out, stretched by the Range. Ports the
+  ## reference precise branch plus the linear `ranged_lut`.
+  let raw =
+    if d <= solid: 1.0
+    else: 0.5 * (1.0 - (d - solid) / soft)
+  let c = clamp(raw, 0.0, 1.0)
+  let r = if range != range: 1.0 else: clamp(range, 0.01, 1.0)
+  min(c / r, 1.0)
+
+proc dt1Nim(f: seq[float64]): tuple[outp: seq[float64], near: seq[int]] =
+  ## 1D squared distance transform (Felzenszwalb & Huttenlocher), plus the
+  ## argmin per pixel. Ports the reference `dt1`.
+  let n = f.len
+  var v = newSeq[int](n)
+  var z = newSeq[float64](n + 1)
+  var outp = newSeq[float64](n)
+  var near = newSeq[int](n)
+  if n == 0: return (outp, near)
+  var k = 0
+  v[0] = 0
+  z[0] = NegInf
+  z[1] = Inf
+  for q in 1 ..< n:
+    while true:
+      let p = v[k]
+      let s = ((f[q] + float64(q * q)) - (f[p] + float64(p * p))) /
+        (2.0 * float64(q) - 2.0 * float64(p))
+      if s <= z[k] and k > 0:
+        k -= 1
+        continue
+      if s <= z[k]:
+        v[0] = q
+        z[0] = NegInf
+        z[1] = Inf
+        break
+      k += 1
+      v[k] = q
+      z[k] = s
+      z[k + 1] = Inf
+      break
+  k = 0
+  for q in 0 ..< n:
+    while z[k + 1] < float64(q): k += 1
+    let p = v[k]
+    let dd = float64(q - p)
+    outp[q] = dd * dd + f[p]
+    near[q] = p
+  (outp, near)
+
+proc edtNearestNim*(inside: openArray[bool], w, h: int):
+    tuple[dist: seq[float64], near: seq[int]] =
+  ## Exact Euclidean distance from every pixel to the nearest `inside` pixel
+  ## (0 on those), with the seed index. Two `dt1` passes, column then row.
+  let total = w * h
+  if total != inside.len or total == 0 or w <= 0 or h <= 0:
+    return (newSeq[float64](inside.len), newSeq[int](inside.len))
+  var gc = newSeq[float64](total)
+  var nc = newSeq[int](total)
+  for x in 0 ..< w:
+    var f = newSeq[float64](h)
+    for y in 0 ..< h:
+      f[y] = if inside[y * w + x]: 0.0 else: 1e20
+    let (o, nr) = dt1Nim(f)
+    for y in 0 ..< h:
+      gc[x * h + y] = o[y]
+      nc[x * h + y] = nr[y]
+  var dist = newSeq[float64](total)
+  var near = newSeq[int](total)
+  for y in 0 ..< h:
+    var f = newSeq[float64](w)
+    for x in 0 ..< w: f[x] = gc[x * h + y]
+    let (o, nr) = dt1Nim(f)
+    for x in 0 ..< w:
+      dist[y * w + x] = sqrt(o[x])
+      near[y * w + x] = nc[nr[x] * h + y] * w + nr[x]
+  (dist, near)
+
+proc bevelDistsNim*(shape: openArray[float64], w, h: int, reach: float64):
+    tuple[inside, outside: seq[float64]] =
+  ## Chisel height distances to the shape's edge, positive on the measured
+  ## side, -0.5 on the other. Plain centre-pixel distances with no sharp-edge
+  ## refinement: exact for hard edges, where the reference finds no sharp
+  ## pixels either; anti-aliased edges keep the centre distance instead of
+  ## the sub-pixel edge offset.
+  const eps = 0.5 / 255.0
+  let total = w * h
+  var empty = newSeq[bool](total)
+  var isIn = newSeq[bool](total)
+  for i in 0 ..< total:
+    empty[i] = shape[i] <= eps
+    isIn[i] = shape[i] > eps
+  let (distIn, _) = edtNearestNim(empty, w, h)
+  let (distOut, nearOut) = edtNearestNim(isIn, w, h)
+  var din = newSeq[float64](total)
+  var dout = newSeq[float64](total)
+  for i in 0 ..< total:
+    din[i] = if empty[i]: -0.5 else: distIn[i] - 0.5
+    if isIn[i]:
+      dout[i] = -0.5
+    else:
+      let q = nearOut[i]
+      dout[i] = distOut[i] - (min(shape[q], 1.0) - 0.5)
+  discard reach
+  (din, dout)
+
+proc bevelChiselHNim*(paint: int, size, din, dout: float64,
+    soft: bool): float64 =
+  ## Chiselled height from the inside/outside distances. `paint`: 0 inner,
+  ## 1 outer, 2 both (emboss). Ports `bevel_chisel_h`.
+  let ramp = size + 1.0
+  case paint
+  of 1:
+    let top = (size + 2.0) / ramp
+    if dout <= 0.0:
+      top
+    elif soft:
+      1.0 - clamp((dout + 0.5) / ramp, 0.0, 1.0)
+    else:
+      clamp((size + 1.5 - dout) / ramp, 0.0, top)
+  of 2:
+    let half = size / 2.0 + 0.5
+    if din > 0.0: 0.5 + 0.5 * clamp(din / half, 0.0, 1.0)
+    else: 0.5 - 0.5 * clamp(dout / half, 0.0, 1.0)
+  else:
+    if din <= 0.0:
+      0.0
+    elif soft:
+      clamp((din + 1.5) / ramp, 0.0, (size + 2.0) / ramp)
+    else:
+      clamp((din + 0.5) / ramp, 0.0, 1.0)
+
+proc applyOuterGlowPreciseNim(doc: Document, index: int, li: LayerImage,
+    canvas: var ImageBuf, groupOpacity: int, base: ClipBase, e: Effect) =
+  ## Precise outer glow: coverage falls linearly from the solid edge off
+  ## the exact Euclidean edge distance, stretched by the Range. Interior
+  ## coverage paints too; the layer blending over it knocks it out.
+  let layer = doc.layers()[index]
+  let opacity = layer.opacity * groupOpacity div 255
+  if opacity <= 0 or canvas.isEmpty(): return
+  let r = layer.rect
+  let mask = if layer.layerMask().isSome or layer.hasVectorMask:
+               initMaskSampler(doc, index)
+             else: MaskSampler()
+  let clipped = layer.clipping != 0
+  let size = max(float64(e.glowBlur), 0.0)
+  let solid = size * float64(e.glowSpread)
+  let soft = max(size + 1.0 - solid, 1e-3)
+  let rng = float64(e.glowRange)
+  let m = int(ceil(size)) + 2
+  let x0 = max(int(r.left) - m, 0)
+  let y0 = max(int(r.top) - m, 0)
+  let x1 = min(int(r.right) + m, canvas.width)
+  let y1 = min(int(r.bottom) + m, canvas.height)
+  if x1 <= x0 or y1 <= y0: return
+  let pw = x1 - x0
+  let ph = y1 - y0
+  var shape = newSeq[float64](pw * ph)
+  for y in y0 ..< y1:
+    for x in x0 ..< x1:
+      if x < int(r.left) or x >= int(r.right) or y < int(r.top) or
+          y >= int(r.bottom):
+        continue
+      let a = int(li.img.getPixel(x - int(r.left), y - int(r.top)).a)
+      if a <= 0: continue
+      var mv = 255
+      if mask.present: mv = mask.sampleAt(x, y)
+      if mv <= 0: continue
+      shape[(y - y0) * pw + (x - x0)] =
+        float64(a) * float64(mv) / (255.0 * 255.0)
+  let (_, dout) = bevelDistsNim(shape, pw, ph, size)
+  let smode = effectBlendModeFromKey(e.common.blend)
+  let dissolve = smode == bmDissolve
+  let op01 = e.common.opacity
+  let sr = uint8(clamp(int(round(float64(e.glowColor[0]))), 0, 255))
+  let sg = uint8(clamp(int(round(float64(e.glowColor[1]))), 0, 255))
+  let sb = uint8(clamp(int(round(float64(e.glowColor[2]))), 0, 255))
+  for y in y0 ..< y1:
+    for x in x0 ..< x1:
+      let cov = preciseGlowCovNim(dout[(y - y0) * pw + (x - x0)] + 0.5,
+        solid, soft, rng)
+      if cov <= 0.0: continue
+      if clipped:
+        if not base.has or x < int(base.rect.left) or
+            x >= int(base.rect.right) or y < int(base.rect.top) or
+            y >= int(base.rect.bottom):
+          continue
+        let bpx = base.img.getPixel(x - int(base.rect.left),
+          y - int(base.rect.top))
+        if bpx.a == 0: continue
+      if dissolve and not dissolveKeeps(x, y, opacity): continue
+      let op = clamp(int(round(cov * float64(op01) *
+        float64(opacity))), 0, 255)
+      if op <= 0: continue
+      var dp = canvas.getPixel(x, y)
+      var src = Rgba(r: sr, g: sg, b: sb, a: 255)
+      compositeOver(dp, src, smode, op, 255)
+      canvas.setPixel(x, y, dp)
+
 proc applyOuterGlows*(doc: Document, index: int, li: LayerImage,
     canvas: var ImageBuf, groupOpacity: int, base: ClipBase) =
   ## Paint enabled outer glows behind one layer, bottom of the stack first.
-  ## Only solid-color Softer glows with a linear-approximated contour render;
-  ## precise technique and gradient paint stay unpainted for now.
+  ## Solid-color glows only; gradient paint stays unpainted. Softer spreads
+  ## and blurs the shape, Precise falls linearly off the exact edge
+  ## distance; both stretch by the Range.
   let layer = doc.layers()[index]
   let fx = effectsOf(layer)
   if fx.isNone or not fx.get().master: return
@@ -1855,7 +2057,10 @@ proc applyOuterGlows*(doc: Document, index: int, li: LayerImage,
   for i in countdown(effects.high, 0):
     let e = effects[i]
     if e.kind != ekOuterGlow or not e.common.enabled: continue
-    if e.glowPrecise or e.glowGradient: continue
+    if e.glowGradient: continue
+    if e.glowPrecise:
+      applyOuterGlowPreciseNim(doc, index, li, canvas, groupOpacity, base, e)
+      continue
     let spreadR = int(round(float64(e.glowBlur) * float64(e.glowSpread)))
     let blurW = float64(e.glowBlur) * (1.0 - float64(e.glowSpread))
     let (blurR, _) = tentKernelNim(blurW)
@@ -2271,128 +2476,6 @@ proc applySatin*(doc: Document, index: int, li: var LayerImage,
         px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
         li.img.setPixel(x - int(r.left), y - int(r.top), px)
 
-proc dt1Nim(f: seq[float64]): tuple[outp: seq[float64], near: seq[int]] =
-  ## 1D squared distance transform (Felzenszwalb & Huttenlocher), plus the
-  ## argmin per pixel. Ports the reference `dt1`.
-  let n = f.len
-  var v = newSeq[int](n)
-  var z = newSeq[float64](n + 1)
-  var outp = newSeq[float64](n)
-  var near = newSeq[int](n)
-  if n == 0: return (outp, near)
-  var k = 0
-  v[0] = 0
-  z[0] = NegInf
-  z[1] = Inf
-  for q in 1 ..< n:
-    while true:
-      let p = v[k]
-      let s = ((f[q] + float64(q * q)) - (f[p] + float64(p * p))) /
-        (2.0 * float64(q) - 2.0 * float64(p))
-      if s <= z[k] and k > 0:
-        k -= 1
-        continue
-      if s <= z[k]:
-        v[0] = q
-        z[0] = NegInf
-        z[1] = Inf
-        break
-      k += 1
-      v[k] = q
-      z[k] = s
-      z[k + 1] = Inf
-      break
-  k = 0
-  for q in 0 ..< n:
-    while z[k + 1] < float64(q): k += 1
-    let p = v[k]
-    let dd = float64(q - p)
-    outp[q] = dd * dd + f[p]
-    near[q] = p
-  (outp, near)
-
-proc edtNearestNim*(inside: openArray[bool], w, h: int):
-    tuple[dist: seq[float64], near: seq[int]] =
-  ## Exact Euclidean distance from every pixel to the nearest `inside` pixel
-  ## (0 on those), with the seed index. Two `dt1` passes, column then row.
-  let total = w * h
-  if total != inside.len or total == 0 or w <= 0 or h <= 0:
-    return (newSeq[float64](inside.len), newSeq[int](inside.len))
-  var gc = newSeq[float64](total)
-  var nc = newSeq[int](total)
-  for x in 0 ..< w:
-    var f = newSeq[float64](h)
-    for y in 0 ..< h:
-      f[y] = if inside[y * w + x]: 0.0 else: 1e20
-    let (o, nr) = dt1Nim(f)
-    for y in 0 ..< h:
-      gc[x * h + y] = o[y]
-      nc[x * h + y] = nr[y]
-  var dist = newSeq[float64](total)
-  var near = newSeq[int](total)
-  for y in 0 ..< h:
-    var f = newSeq[float64](w)
-    for x in 0 ..< w: f[x] = gc[x * h + y]
-    let (o, nr) = dt1Nim(f)
-    for x in 0 ..< w:
-      dist[y * w + x] = sqrt(o[x])
-      near[y * w + x] = nc[nr[x] * h + y] * w + nr[x]
-  (dist, near)
-
-proc bevelDistsNim*(shape: openArray[float64], w, h: int, reach: float64):
-    tuple[inside, outside: seq[float64]] =
-  ## Chisel height distances to the shape's edge, positive on the measured
-  ## side, -0.5 on the other. Plain centre-pixel distances with no sharp-edge
-  ## refinement: exact for hard edges, where the reference finds no sharp
-  ## pixels either; anti-aliased edges keep the centre distance instead of
-  ## the sub-pixel edge offset.
-  const eps = 0.5 / 255.0
-  let total = w * h
-  var empty = newSeq[bool](total)
-  var isIn = newSeq[bool](total)
-  for i in 0 ..< total:
-    empty[i] = shape[i] <= eps
-    isIn[i] = shape[i] > eps
-  let (distIn, _) = edtNearestNim(empty, w, h)
-  let (distOut, nearOut) = edtNearestNim(isIn, w, h)
-  var din = newSeq[float64](total)
-  var dout = newSeq[float64](total)
-  for i in 0 ..< total:
-    din[i] = if empty[i]: -0.5 else: distIn[i] - 0.5
-    if isIn[i]:
-      dout[i] = -0.5
-    else:
-      let q = nearOut[i]
-      dout[i] = distOut[i] - (min(shape[q], 1.0) - 0.5)
-  discard reach
-  (din, dout)
-
-proc bevelChiselHNim*(paint: int, size, din, dout: float64,
-    soft: bool): float64 =
-  ## Chiselled height from the inside/outside distances. `paint`: 0 inner,
-  ## 1 outer, 2 both (emboss). Ports `bevel_chisel_h`.
-  let ramp = size + 1.0
-  case paint
-  of 1:
-    let top = (size + 2.0) / ramp
-    if dout <= 0.0:
-      top
-    elif soft:
-      1.0 - clamp((dout + 0.5) / ramp, 0.0, 1.0)
-    else:
-      clamp((size + 1.5 - dout) / ramp, 0.0, top)
-  of 2:
-    let half = size / 2.0 + 0.5
-    if din > 0.0: 0.5 + 0.5 * clamp(din / half, 0.0, 1.0)
-    else: 0.5 - 0.5 * clamp(dout / half, 0.0, 1.0)
-  else:
-    if din <= 0.0:
-      0.0
-    elif soft:
-      clamp((din + 1.5) / ramp, 0.0, (size + 2.0) / ramp)
-    else:
-      clamp((din + 0.5) / ramp, 0.0, 1.0)
-
 proc applyBevels*(doc: Document, index: int, li: var LayerImage,
     canvas: ImageBuf) =
   ## Shade one layer's pixels with its enabled smooth and chiselled inner
@@ -2664,14 +2747,75 @@ proc applyBevelsOuter*(doc: Document, index: int, canvas: var ImageBuf,
             compositeOver(dp, src, shMode, op, 255)
             canvas.setPixel(x, y, dp)
 
+proc applyInnerGlowPreciseNim(doc: Document, index: int, li: var LayerImage,
+    canvas: ImageBuf, e: Effect) =
+  ## Precise inner glow: linear falloff off the exact inside distance,
+  ## stretched by the Range, optionally inverted for a center source, then
+  ## clipped to the shape.
+  let layer = doc.layers()[index]
+  let r = layer.rect
+  let mask = if layer.layerMask().isSome or layer.hasVectorMask:
+               initMaskSampler(doc, index)
+             else: MaskSampler()
+  let size = max(float64(e.glowBlur), 0.0)
+  let solid = size * float64(e.glowSpread)
+  let soft = max(size + 1.0 - solid, 1e-3)
+  let rng = float64(e.glowRange)
+  let m = int(ceil(size)) + 2
+  let x0 = max(int(r.left) - m, 0)
+  let y0 = max(int(r.top) - m, 0)
+  let x1 = min(int(r.right) + m, canvas.width)
+  let y1 = min(int(r.bottom) + m, canvas.height)
+  if x1 <= x0 or y1 <= y0: return
+  let pw = x1 - x0
+  let ph = y1 - y0
+  var shape = newSeq[float64](pw * ph)
+  for y in y0 ..< y1:
+    for x in x0 ..< x1:
+      if x < int(r.left) or x >= int(r.right) or y < int(r.top) or
+          y >= int(r.bottom):
+        continue
+      let a = int(li.img.getPixel(x - int(r.left), y - int(r.top)).a)
+      var mv = 255
+      if mask.present: mv = mask.sampleAt(x, y)
+      shape[(y - y0) * pw + (x - x0)] =
+        float64(a) * float64(mv) / (255.0 * 255.0)
+  let (din, _) = bevelDistsNim(shape, pw, ph, size)
+  let smode = effectBlendModeFromKey(e.common.blend)
+  let dissolve = smode == bmDissolve
+  let opBase = e.common.opacity
+  let sr = uint8(clamp(int(round(float64(e.glowColor[0]))), 0, 255))
+  let sg = uint8(clamp(int(round(float64(e.glowColor[1]))), 0, 255))
+  let sb = uint8(clamp(int(round(float64(e.glowColor[2]))), 0, 255))
+  for y in y0 ..< y1:
+    for x in x0 ..< x1:
+      if x < int(r.left) or x >= int(r.right) or y < int(r.top) or
+          y >= int(r.bottom):
+        continue
+      let k = (y - y0) * pw + (x - x0)
+      var cov = preciseGlowCovNim(din[k] + 0.5, solid, soft, rng)
+      if e.glowCenter: cov = 1.0 - cov
+      cov *= shape[k]
+      if cov <= 0.0: continue
+      let op = clamp(int(round(cov * float64(opBase) * 255.0)), 0, 255)
+      if op <= 0: continue
+      if dissolve and not dissolveKeeps(x, y, op): continue
+      var px = li.img.getPixel(x - int(r.left), y - int(r.top))
+      if px.a == 0: continue
+      let bl = blendRgb(smode, Rgba(r: sr, g: sg, b: sb, a: 255), px)
+      px.r = uint8(int(px.r) + (int(bl.r) - int(px.r)) * op div 255)
+      px.g = uint8(int(px.g) + (int(bl.g) - int(px.g)) * op div 255)
+      px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
+      li.img.setPixel(x - int(r.left), y - int(r.top), px)
+
 proc applyInnerGlows*(doc: Document, index: int, li: var LayerImage,
     canvas: ImageBuf) =
   ## Tint one layer's pixels with its enabled inner glows, first listed on
-  ## top. Built from the edge inward like the reference: spread dilation and
-  ## blur of the inverted shape (with the Size 1 taps), a range stretch,
-  ## center-source inversion, then the shape's own alpha. Solid color only;
-  ## precise technique and gradient paint stay unpainted, custom contours
-  ## read as linear.
+  ## top. Softer builds from the edge inward (spread dilation and blur of
+  ## the inverted shape, Size 1 taps, range stretch, center-source
+  ## inversion); Precise falls linearly off the exact inside distance.
+  ## Both clip to the shape's own alpha. Solid color only; gradient paint
+  ## stays unpainted, custom contours read as linear.
   let layer = doc.layers()[index]
   let fx = effectsOf(layer)
   if fx.isNone or not fx.get().master: return
@@ -2687,7 +2831,10 @@ proc applyInnerGlows*(doc: Document, index: int, li: var LayerImage,
   for i in countdown(effects.high, 0):
     let e = effects[i]
     if e.kind != ekInnerGlow or not e.common.enabled: continue
-    if e.glowPrecise or e.glowGradient: continue
+    if e.glowGradient: continue
+    if e.glowPrecise:
+      applyInnerGlowPreciseNim(doc, index, li, canvas, e)
+      continue
     let spreadR = int(round(float64(e.glowSpread) * float64(e.glowBlur)))
     let blurW = float64(e.glowBlur) * (1.0 - float64(e.glowSpread))
     let (blurR, _) = tentKernelNim(blurW)
