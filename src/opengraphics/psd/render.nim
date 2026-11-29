@@ -2271,15 +2271,139 @@ proc applySatin*(doc: Document, index: int, li: var LayerImage,
         px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
         li.img.setPixel(x - int(r.left), y - int(r.top), px)
 
+proc dt1Nim(f: seq[float64]): tuple[outp: seq[float64], near: seq[int]] =
+  ## 1D squared distance transform (Felzenszwalb & Huttenlocher), plus the
+  ## argmin per pixel. Ports the reference `dt1`.
+  let n = f.len
+  var v = newSeq[int](n)
+  var z = newSeq[float64](n + 1)
+  var outp = newSeq[float64](n)
+  var near = newSeq[int](n)
+  if n == 0: return (outp, near)
+  var k = 0
+  v[0] = 0
+  z[0] = NegInf
+  z[1] = Inf
+  for q in 1 ..< n:
+    while true:
+      let p = v[k]
+      let s = ((f[q] + float64(q * q)) - (f[p] + float64(p * p))) /
+        (2.0 * float64(q) - 2.0 * float64(p))
+      if s <= z[k] and k > 0:
+        k -= 1
+        continue
+      if s <= z[k]:
+        v[0] = q
+        z[0] = NegInf
+        z[1] = Inf
+        break
+      k += 1
+      v[k] = q
+      z[k] = s
+      z[k + 1] = Inf
+      break
+  k = 0
+  for q in 0 ..< n:
+    while z[k + 1] < float64(q): k += 1
+    let p = v[k]
+    let dd = float64(q - p)
+    outp[q] = dd * dd + f[p]
+    near[q] = p
+  (outp, near)
+
+proc edtNearestNim*(inside: openArray[bool], w, h: int):
+    tuple[dist: seq[float64], near: seq[int]] =
+  ## Exact Euclidean distance from every pixel to the nearest `inside` pixel
+  ## (0 on those), with the seed index. Two `dt1` passes, column then row.
+  let total = w * h
+  if total != inside.len or total == 0 or w <= 0 or h <= 0:
+    return (newSeq[float64](inside.len), newSeq[int](inside.len))
+  var gc = newSeq[float64](total)
+  var nc = newSeq[int](total)
+  for x in 0 ..< w:
+    var f = newSeq[float64](h)
+    for y in 0 ..< h:
+      f[y] = if inside[y * w + x]: 0.0 else: 1e20
+    let (o, nr) = dt1Nim(f)
+    for y in 0 ..< h:
+      gc[x * h + y] = o[y]
+      nc[x * h + y] = nr[y]
+  var dist = newSeq[float64](total)
+  var near = newSeq[int](total)
+  for y in 0 ..< h:
+    var f = newSeq[float64](w)
+    for x in 0 ..< w: f[x] = gc[x * h + y]
+    let (o, nr) = dt1Nim(f)
+    for x in 0 ..< w:
+      dist[y * w + x] = sqrt(o[x])
+      near[y * w + x] = nc[nr[x] * h + y] * w + nr[x]
+  (dist, near)
+
+proc bevelDistsNim*(shape: openArray[float64], w, h: int, reach: float64):
+    tuple[inside, outside: seq[float64]] =
+  ## Chisel height distances to the shape's edge, positive on the measured
+  ## side, -0.5 on the other. Plain centre-pixel distances with no sharp-edge
+  ## refinement: exact for hard edges, where the reference finds no sharp
+  ## pixels either; anti-aliased edges keep the centre distance instead of
+  ## the sub-pixel edge offset.
+  const eps = 0.5 / 255.0
+  let total = w * h
+  var empty = newSeq[bool](total)
+  var isIn = newSeq[bool](total)
+  for i in 0 ..< total:
+    empty[i] = shape[i] <= eps
+    isIn[i] = shape[i] > eps
+  let (distIn, _) = edtNearestNim(empty, w, h)
+  let (distOut, nearOut) = edtNearestNim(isIn, w, h)
+  var din = newSeq[float64](total)
+  var dout = newSeq[float64](total)
+  for i in 0 ..< total:
+    din[i] = if empty[i]: -0.5 else: distIn[i] - 0.5
+    if isIn[i]:
+      dout[i] = -0.5
+    else:
+      let q = nearOut[i]
+      dout[i] = distOut[i] - (min(shape[q], 1.0) - 0.5)
+  discard reach
+  (din, dout)
+
+proc bevelChiselHNim*(paint: int, size, din, dout: float64,
+    soft: bool): float64 =
+  ## Chiselled height from the inside/outside distances. `paint`: 0 inner,
+  ## 1 outer, 2 both (emboss). Ports `bevel_chisel_h`.
+  let ramp = size + 1.0
+  case paint
+  of 1:
+    let top = (size + 2.0) / ramp
+    if dout <= 0.0:
+      top
+    elif soft:
+      1.0 - clamp((dout + 0.5) / ramp, 0.0, 1.0)
+    else:
+      clamp((size + 1.5 - dout) / ramp, 0.0, top)
+  of 2:
+    let half = size / 2.0 + 0.5
+    if din > 0.0: 0.5 + 0.5 * clamp(din / half, 0.0, 1.0)
+    else: 0.5 - 0.5 * clamp(dout / half, 0.0, 1.0)
+  else:
+    if din <= 0.0:
+      0.0
+    elif soft:
+      clamp((din + 1.5) / ramp, 0.0, (size + 2.0) / ramp)
+    else:
+      clamp((din + 0.5) / ramp, 0.0, 1.0)
+
 proc applyBevels*(doc: Document, index: int, li: var LayerImage,
     canvas: ImageBuf) =
-  ## Shade one layer's pixels with its enabled smooth inner bevels, first
-  ## listed on top. The shape blurred to a height map (plus a Soften blur),
-  ## lit by the stored angle/altitude, splits into highlight and shadow
-  ## maps over the shape's own alpha, painted highlight then shadow. Covers
-  ## inner, stroke-emboss and the inside half of emboss styles; chisel
-  ## techniques, outer halves, gloss contours, shape contours and texture
-  ## stay unpainted, as do custom contours elsewhere.
+  ## Shade one layer's pixels with its enabled smooth and chiselled inner
+  ## bevels, first listed on top. The shape to a height map (tent blur, or
+  ## distance-field chisel ramps), plus a Soften blur, lit by the stored
+  ## angle/altitude, splits into highlight and shadow maps over the shape's
+  ## own alpha, painted highlight then shadow. Covers inner, stroke-emboss
+  ## and the inside half of emboss styles; gloss contours, shape contours
+  ## and texture stay unpainted, as do custom contours elsewhere. Chisel
+  ## distances skip the sub-pixel sharp-edge refinement, which only moves
+  ## anti-aliased edges; hard edges are exact.
   let layer = doc.layers()[index]
   let fx = effectsOf(layer)
   if fx.isNone or not fx.get().master: return
@@ -2293,14 +2417,18 @@ proc applyBevels*(doc: Document, index: int, li: var LayerImage,
     let e = effects[i]
     if e.kind != ekBevelEmboss or not e.common.enabled: continue
     if e.bevelStyle == "OtrB": continue
-    if e.bevelTechnique in ["PrBL", "Slmt"]: continue
     if e.bevelGlossCustom or e.bevelHasContour or e.bevelHasTexture: continue
     let size = max(float64(e.bevelSize), 1.0)
+    let chisel = e.bevelTechnique in ["PrBL", "Slmt"]
+    let chiselSoft = e.bevelTechnique == "Slmt"
     let emboss = e.bevelStyle in ["Embs", "PlEb"]
     let width = if emboss: ceil(size / 2.0) else: size
-    let depthSigned = float64(e.bevelDepth) * width *
+    let depthSigned = float64(e.bevelDepth) *
+      (if chisel: size / 2.0 else: width) *
       (if e.bevelUp: 1.0 else: -1.0)
-    let blurR = tentKernelNim(width).radius
+    let blurR =
+      if chisel: int(ceil(size)) + 2
+      else: tentKernelNim(width).radius
     let softenR =
       if float64(e.bevelSoften) >= 1.0: tentKernelNim(float64(e.bevelSoften)).radius
       else: 0
@@ -2324,7 +2452,15 @@ proc applyBevels*(doc: Document, index: int, li: var LayerImage,
         shape[(y - y0) * pw + (x - x0)] =
           float64(a) * float64(mv) / (255.0 * 255.0)
     var height = shape
-    blurPlaneNim(height, pw, ph, width)
+    if chisel:
+      let (din, dout) = bevelDistsNim(shape, pw, ph, size)
+      let paint = if emboss: 2 else: 0
+      for k in 0 ..< pw * ph:
+        height[k] = bevelChiselHNim(paint, size, din[k], dout[k], chiselSoft)
+      if chiselSoft and emboss:
+        blurPlaneNim(height, pw, ph, max(size / 4.0, 1.0))
+    else:
+      blurPlaneNim(height, pw, ph, width)
     if float64(e.bevelSoften) >= 1.0:
       blurPlaneNim(height, pw, ph, float64(e.bevelSoften))
     let aa = float64(e.bevelAngle) * PI / 180.0
@@ -2394,10 +2530,10 @@ proc applyBevels*(doc: Document, index: int, li: var LayerImage,
 
 proc applyBevelsOuter*(doc: Document, index: int, canvas: var ImageBuf,
     groupOpacity: int, base: ClipBase) =
-  ## Shade the backdrop with the outside halves of enabled smooth outer and
-  ## emboss bevels, bottom of the stack first. Same height-map lighting as
-  ## the inside pass, over the bevel band outside the shape; a pillow
-  ## emboss faces its outside the other way. Chisel techniques, gloss and
+  ## Shade the backdrop with the outside halves of enabled smooth and
+  ## chiselled outer and emboss bevels, bottom of the stack first. Same
+  ## height-map lighting as the inside pass, over the bevel band outside
+  ## the shape; a pillow emboss faces its outside the other way. Gloss and
   ## shape contours and texture stay unpainted.
   let layer = doc.layers()[index]
   let fx = effectsOf(layer)
@@ -2417,14 +2553,18 @@ proc applyBevelsOuter*(doc: Document, index: int, canvas: var ImageBuf,
     if e.kind != ekBevelEmboss or not e.common.enabled: continue
     let both = e.bevelStyle in ["Embs", "PlEb"]
     if e.bevelStyle != "OtrB" and not both: continue
-    if e.bevelTechnique in ["PrBL", "Slmt"]: continue
     if e.bevelGlossCustom or e.bevelHasContour or e.bevelHasTexture: continue
     let size = max(float64(e.bevelSize), 1.0)
+    let chisel = e.bevelTechnique in ["PrBL", "Slmt"]
+    let chiselSoft = e.bevelTechnique == "Slmt"
     let width = if both: ceil(size / 2.0) else: size
-    var depthSigned = float64(e.bevelDepth) * width *
+    var depthSigned = float64(e.bevelDepth) *
+      (if chisel: size / 2.0 else: width) *
       (if e.bevelUp: 1.0 else: -1.0)
     if e.bevelStyle == "PlEb": depthSigned = -depthSigned
-    let blurR = tentKernelNim(width).radius
+    let blurR =
+      if chisel: int(ceil(size)) + 2
+      else: tentKernelNim(width).radius
     let softenR =
       if float64(e.bevelSoften) >= 1.0: tentKernelNim(float64(e.bevelSoften)).radius
       else: 0
@@ -2448,7 +2588,15 @@ proc applyBevelsOuter*(doc: Document, index: int, canvas: var ImageBuf,
         shape[(y - y0) * pw + (x - x0)] =
           float64(a) * float64(mv) / (255.0 * 255.0)
     var height = shape
-    blurPlaneNim(height, pw, ph, width)
+    if chisel:
+      let (din, dout) = bevelDistsNim(shape, pw, ph, size)
+      let paint = if both: 2 else: 1
+      for k in 0 ..< pw * ph:
+        height[k] = bevelChiselHNim(paint, size, din[k], dout[k], chiselSoft)
+      if chiselSoft and both:
+        blurPlaneNim(height, pw, ph, max(size / 4.0, 1.0))
+    else:
+      blurPlaneNim(height, pw, ph, width)
     if float64(e.bevelSoften) >= 1.0:
       blurPlaneNim(height, pw, ph, float64(e.bevelSoften))
     let aa = float64(e.bevelAngle) * PI / 180.0

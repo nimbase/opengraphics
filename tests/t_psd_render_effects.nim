@@ -923,12 +923,45 @@ test "default opacity shades softly":
   check img.getPixel(4, 2) == Rgba(r: 203, g: 203, b: 203, a: 255)
   check img.getPixel(4, 4) == Rgba(r: 20, g: 20, b: 20, a: 255)
 
-test "chisel technique stays unpainted":
+test "chisel hard facets the edge":
+  # Constant-slope ramps: flat highlight and shadow bands, planar middle.
   let fx = bevelFx(90, 30, 3, 1, technique = "PrBL")
   let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
     extra = @[("lfx2", fx)])], 9, 7)
-  check renderDocument(doc).getPixel(4, 2) ==
-    Rgba(r: 128, g: 128, b: 128, a: 255)
+  let img = renderDocument(doc)
+  check img.getPixel(4, 2) == Rgba(r: 197, g: 197, b: 197, a: 255)
+  check img.getPixel(4, 3) == Rgba(r: 128, g: 128, b: 128, a: 255)
+  check img.getPixel(4, 4) == Rgba(r: 43, g: 43, b: 43, a: 255)
+  check img.getPixel(1, 2) == Rgba(r: 163, g: 163, b: 163, a: 255)
+
+test "chisel soft steepens the edge pixel":
+  let fx = bevelFx(90, 30, 3, 1, technique = "Slmt")
+  let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
+    extra = @[("lfx2", fx)])], 9, 7)
+  let img = renderDocument(doc)
+  check img.getPixel(4, 2) == Rgba(r: 219, g: 219, b: 219, a: 255)
+  check img.getPixel(4, 4) == Rgba(r: 4, g: 4, b: 4, a: 255)
+
+test "chisel emboss shades its inside":
+  let fx = bevelFx(90, 30, 5, 1, style = "Embs", technique = "PrBL")
+  let doc = docOfFx(@[pxLayer("gry", 3, 2, 8, 11, 128, 128, 128,
+    extra = @[("lfx2", fx)])], 13, 11)
+  let img = renderDocument(doc)
+  check img.getPixel(6, 3) == Rgba(r: 202, g: 202, b: 202, a: 255)
+  check img.getPixel(6, 7) == Rgba(r: 34, g: 34, b: 34, a: 255)
+
+test "distance fields measure a single pixel":
+  let (din, dout) = bevelDistsNim(@[0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+    0.0, 0.0, 0.0], 3, 3, 2.0)
+  check din[4] == 0.5
+  check abs(dout[0] - 0.91421356) < 1e-4
+  check dout[4] == -0.5
+  check din[0] == -0.5
+
+test "chisel height ramps by the book":
+  check bevelChiselHNim(0, 5.0, 2.5, -0.5, false) == 0.5
+  check bevelChiselHNim(0, 5.0, -0.5, 1.0, false) == 0.0
+  check bevelChiselHNim(1, 5.0, -0.5, 0.0, false) == 7.0 / 6.0
 
 test "outer bevel shades the backdrop":
   let fx = bevelFx(90, 30, 3, 1, style = "OtrB")
