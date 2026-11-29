@@ -51,6 +51,13 @@ type
       glowCenter*: bool ## inner only: `glwS` SrcC paints from the center
     of ekColorOverlay:
       overlayColor*: array[3, float32] ## 0..255 RGB (`Clr `, black when absent)
+    of ekSatin:
+      satinColor*: array[3, float32] ## 0..255 RGB (`Clr `, black when absent)
+      satinAngle*: float32 ## `lagl`, default 19
+      satinDistance*: float32 ## `Dstn` px, default 11
+      satinSize*: float32 ## `blur` px, default 14
+      satinInvert*: bool ## `Invr`
+      satinAntiAlias*: bool ## `AntA`; no render effect yet
     of ekGradientOverlay:
       gradStops*: seq[tuple[pos: float32, r, g, b: float32]] ## color stops, pos 0..1
       gradOpacity*: seq[tuple[pos: float32, op: float32]] ## opacity stops, 0..1
@@ -68,7 +75,7 @@ type
       strokeColor*: array[3, float32] ## 0..255 RGB (`Clr `, black when absent)
       strokeGradient*: bool ## `Grad` paint present; gradient strokes stay unpainted
       strokePattern*: bool ## `Ptrn` paint present; pattern strokes stay unpainted
-    of ekBevelEmboss, ekSatin,
+    of ekBevelEmboss,
         ekPatternOverlay, ekUnknown:
       discard
 
@@ -131,6 +138,8 @@ proc parseOne(key: string, d: Descriptor): Option[Effect] =
   let c =
     if k in {ekDropShadow, ekInnerShadow, ekOuterGlow, ekInnerGlow}:
       commonOf(d, "Mltp", 0.75f32)
+    elif k == ekSatin:
+      commonOf(d, "Mltp", 0.5f32)
     else:
       commonOf(d)
   case k
@@ -177,6 +186,20 @@ proc parseOne(key: string, d: Descriptor): Option[Effect] =
       col = [cc.getDouble("Rd  ", 0.0).float32,
         cc.getDouble("Grn ", 0.0).float32, cc.getDouble("Bl  ", 0.0).float32]
     some(Effect(raw: d, key: key, kind: k, common: c, overlayColor: col))
+  of ekSatin:
+    var col = [0.0f32, 0.0f32, 0.0f32]
+    let cd = d.getDescriptor("Clr ")
+    if cd.isSome and cd.get().classId.asString() == "RGBC":
+      let cc = cd.get()
+      col = [cc.getDouble("Rd  ", 0.0).float32,
+        cc.getDouble("Grn ", 0.0).float32, cc.getDouble("Bl  ", 0.0).float32]
+    some(Effect(raw: d, key: key, kind: k, common: c,
+      satinColor: col,
+      satinAngle: numOf(d, "lagl", numOf(d, "Angl", 19.0)),
+      satinDistance: numOf(d, "Dstn", 11.0),
+      satinSize: numOf(d, "blur", numOf(d, "Sz  ", 14.0)),
+      satinInvert: d.getBool("Invr", false),
+      satinAntiAlias: d.getBool("AntA", false)))
   of ekGradientOverlay:
     var stops: seq[tuple[pos: float32, r, g, b: float32]] = @[]
     var ostop: seq[tuple[pos: float32, op: float32]] = @[]

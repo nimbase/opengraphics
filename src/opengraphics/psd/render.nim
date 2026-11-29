@@ -1992,6 +1992,96 @@ proc applyGradientOverlays*(doc: Document, index: int, li: var LayerImage) =
         px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
         li.img.setPixel(x, y, px)
 
+proc applySatin*(doc: Document, index: int, li: var LayerImage,
+    canvas: ImageBuf) =
+  ## Tint one layer's pixels with its enabled satins, first listed on top.
+  ## Two copies of the shape offset in opposite directions, each blurred
+  ## (with the Size 1 taps when size is 1), differenced, optionally
+  ## inverted, then clipped to the shape. Custom contours read as linear
+  ## and anti-aliasing is ignored, as for the other effects.
+  let layer = doc.layers()[index]
+  let fx = effectsOf(layer)
+  if fx.isNone or not fx.get().master: return
+  if li.img.isEmpty(): return
+  let r = layer.rect
+  let mask = if layer.layerMask().isSome or layer.hasVectorMask:
+               initMaskSampler(doc, index)
+             else: MaskSampler()
+  let effects = fx.get().effects
+  for i in countdown(effects.high, 0):
+    let e = effects[i]
+    if e.kind != ekSatin or not e.common.enabled: continue
+    let dist = max(float64(e.satinDistance), 1.0)
+    let (dx, dy) = shadowOffsetNim(float64(e.satinAngle), dist)
+    let blurW = float64(e.satinSize)
+    let blurR =
+      if e.satinSize == 1.0f32: 1
+      else: tentKernelNim(blurW).radius
+    let m = abs(dx) + abs(dy) + blurR + 2
+    let x0 = max(int(r.left) - m, 0)
+    let y0 = max(int(r.top) - m, 0)
+    let x1 = min(int(r.right) + m, canvas.width)
+    let y1 = min(int(r.bottom) + m, canvas.height)
+    if x1 <= x0 or y1 <= y0: continue
+    let pw = x1 - x0
+    let ph = y1 - y0
+    var shape = newSeq[float64](pw * ph)
+    for y in y0 ..< y1:
+      for x in x0 ..< x1:
+        if x < int(r.left) or x >= int(r.right) or y < int(r.top) or
+            y >= int(r.bottom):
+          continue
+        let a = int(li.img.getPixel(x - int(r.left), y - int(r.top)).a)
+        var mv = 255
+        if mask.present: mv = mask.sampleAt(x, y)
+        shape[(y - y0) * pw + (x - x0)] =
+          float64(a) * float64(mv) / (255.0 * 255.0)
+    var planeA = newSeq[float64](pw * ph)
+    var planeB = newSeq[float64](pw * ph)
+    for y in y0 ..< y1:
+      for x in x0 ..< x1:
+        let k = (y - y0) * pw + (x - x0)
+        let ax = x - dx
+        let ay = y - dy
+        if ax >= x0 and ax < x1 and ay >= y0 and ay < y1:
+          planeA[k] = shape[(ay - y0) * pw + (ax - x0)]
+        let bx = x + dx
+        let by = y + dy
+        if bx >= x0 and bx < x1 and by >= y0 and by < y1:
+          planeB[k] = shape[(by - y0) * pw + (bx - x0)]
+    if e.satinSize == 1.0f32:
+      sizeOneBlurNim(planeA, pw, ph)
+      sizeOneBlurNim(planeB, pw, ph)
+    else:
+      blurPlaneNim(planeA, pw, ph, blurW)
+      blurPlaneNim(planeB, pw, ph, blurW)
+    let smode = effectBlendModeFromKey(e.common.blend)
+    let dissolve = smode == bmDissolve
+    let op01 = float64(e.common.opacity)
+    let sr = uint8(clamp(int(round(float64(e.satinColor[0]))), 0, 255))
+    let sg = uint8(clamp(int(round(float64(e.satinColor[1]))), 0, 255))
+    let sb = uint8(clamp(int(round(float64(e.satinColor[2]))), 0, 255))
+    for y in y0 ..< y1:
+      for x in x0 ..< x1:
+        if x < int(r.left) or x >= int(r.right) or y < int(r.top) or
+            y >= int(r.bottom):
+          continue
+        let k = (y - y0) * pw + (x - x0)
+        var cov = abs(planeA[k] - planeB[k])
+        if e.satinInvert: cov = 1.0 - cov
+        cov *= shape[k]
+        if cov <= 0.0: continue
+        let op = clamp(int(round(cov * op01 * 255.0)), 0, 255)
+        if op <= 0: continue
+        if dissolve and not dissolveKeeps(x, y, op): continue
+        var px = li.img.getPixel(x - int(r.left), y - int(r.top))
+        if px.a == 0: continue
+        let bl = blendRgb(smode, Rgba(r: sr, g: sg, b: sb, a: 255), px)
+        px.r = uint8(int(px.r) + (int(bl.r) - int(px.r)) * op div 255)
+        px.g = uint8(int(px.g) + (int(bl.g) - int(px.g)) * op div 255)
+        px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
+        li.img.setPixel(x - int(r.left), y - int(r.top), px)
+
 proc applyInnerGlows*(doc: Document, index: int, li: var LayerImage,
     canvas: ImageBuf) =
   ## Tint one layer's pixels with its enabled inner glows, first listed on
@@ -2298,6 +2388,7 @@ proc renderSiblings(doc: Document, nodes: seq[LayerNode], canvas: var ImageBuf,
       var li = doc.layerImage(idx)
       applyGradientOverlays(doc, idx, li)
       applyColorOverlays(doc, idx, li)
+      applySatin(doc, idx, li, canvas)
       applyInnerGlows(doc, idx, li, canvas)
       applyInnerShadows(doc, idx, li, canvas)
       applyDropShadows(doc, idx, li, canvas, groupOpacity, base)

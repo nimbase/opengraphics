@@ -306,6 +306,45 @@ suite "effects: lfx2 descriptor":
     check e.gradAlign
     check e.gradOffsetX == 0.0f32
 
+  test "satin parses scalars and invert":
+    var ch = newDescriptor("ChFX")
+    discard ch.add("enab", boolValue(true))
+    discard ch.add("Md  ", enumValue("BlnM", "Mltp"))
+    discard ch.add("Opct", unitFloatValue("#Prc", 50.0))
+    discard ch.add("lagl", unitFloatValue("#Ang", 90.0))
+    discard ch.add("Dstn", unitFloatValue("#Pxl", 20.0))
+    discard ch.add("blur", doubleValue(10.0))
+    discard ch.add("Invr", boolValue(true))
+    var clr = newDescriptor("RGBC")
+    discard clr.add("Rd  ", doubleValue(1.0))
+    discard clr.add("Grn ", doubleValue(2.0))
+    discard clr.add("Bl  ", doubleValue(3.0))
+    discard ch.add("Clr ", descriptorValue(clr))
+    var d = newDescriptor("null")
+    discard d.add("ChFX", descriptorValue(ch))
+    let e = parseLfx2(lfx2Payload(d)).get().effects[0]
+    check e.kind == ekSatin
+    check e.satinColor == [1.0f32, 2.0f32, 3.0f32]
+    check e.satinAngle == 90.0f32
+    check e.satinDistance == 20.0f32
+    check e.satinSize == 10.0f32
+    check e.satinInvert
+    check e.common.blend == "Mltp"
+    check abs(e.common.opacity - 0.5f32) < 1e-6
+
+  test "satin defaults match the reference":
+    var ch = newDescriptor("ChFX")
+    discard ch.add("enab", boolValue(true))
+    var d = newDescriptor("null")
+    discard d.add("ChFX", descriptorValue(ch))
+    let e = parseLfx2(lfx2Payload(d)).get().effects[0]
+    check e.satinAngle == 19.0f32
+    check e.satinDistance == 11.0f32
+    check e.satinSize == 14.0f32
+    check not e.satinInvert
+    check e.common.blend == "Mltp"
+    check abs(e.common.opacity - 0.5f32) < 1e-6
+
   test "short payload stays none, not a crash":
     check parseLfx2(Span(src: newStringSource("\x00\x01"),
       start: 0, stop: 2)).isNone

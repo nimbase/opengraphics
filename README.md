@@ -191,8 +191,8 @@ compositor catching up with the model, plus write-side authoring.
 - [x] All 27 blend modes, dissolve, group pass-through, opacity, clipping,
   masks, Blend If, vector-mask rasterisation
 - [ ] Layer effects composited per effect (live: drop/inner shadow, outer/inner
-  glow, color overlay, gradient overlay, stroke; next: pattern overlay,
-  bevel, satin; precise techniques, custom contours and noise stay
+  glow, color overlay, gradient overlay, satin, stroke; next: pattern
+  overlay, bevel; precise techniques, custom contours and noise stay
   unpainted)
 - [x] Adjustment layers applied as live adjustments instead of transparent layers
   (live: invert, threshold, posterize, levels, brightness/contrast legacy and

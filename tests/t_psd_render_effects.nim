@@ -674,3 +674,72 @@ test "disabled gradient overlay paints nothing":
     extra = @[("lfx2", fx)])], 5, 1)
   check renderDocument(doc).getPixel(0, 0) ==
     Rgba(r: 255, g: 255, b: 255, a: 255)
+
+# --- satin ---------------------------------------------------------------------
+
+proc satinFx(angle, dist, size: float64, color: array[3, float64],
+    opacity = 100.0, blend = "Nrml", invert = false,
+    enabled = true): seq[byte] =
+  var ch = newDescriptor("ChFX")
+  discard ch.add("enab", boolValue(enabled))
+  discard ch.add("Md  ", enumValue("BlnM", blend))
+  discard ch.add("Opct", unitFloatValue("#Prc", opacity))
+  discard ch.add("lagl", doubleValue(angle))
+  discard ch.add("Dstn", doubleValue(dist))
+  discard ch.add("blur", doubleValue(size))
+  if invert:
+    discard ch.add("Invr", boolValue(true))
+  var clr = newDescriptor("RGBC")
+  discard clr.add("Rd  ", doubleValue(color[0]))
+  discard clr.add("Grn ", doubleValue(color[1]))
+  discard clr.add("Bl  ", doubleValue(color[2]))
+  discard ch.add("Clr ", descriptorValue(clr))
+  var top = newDescriptor("null")
+  discard top.add("ChFX", descriptorValue(ch))
+  var w = initWriter()
+  w.putU32(0)
+  w.putU32(16)
+  w.writeDescriptorBody(top)
+  let s = w.toString()
+  spanBytes(Span(src: newStringSource(s), start: 0, stop: s.len))
+
+test "satin distance pushes hard bands":
+  # Angle 90, distance 2, size 0: two black rows top and bottom, clean middle.
+  let fx = satinFx(90, 2, 0, [0.0, 0, 0])
+  let doc = docOfFx(@[pxLayer("wht", 1, 1, 8, 4, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 5, 9)
+  let img = renderDocument(doc)
+  check img.getPixel(2, 1) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(2, 2) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(2, 3) == Rgba(r: 255, g: 255, b: 255, a: 255)
+  check img.getPixel(2, 4) == Rgba(r: 255, g: 255, b: 255, a: 255)
+  check img.getPixel(2, 5) == Rgba(r: 255, g: 255, b: 255, a: 255)
+  check img.getPixel(2, 6) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(2, 7) == Rgba(r: 0, g: 0, b: 0, a: 255)
+
+test "satin size one softens the bands":
+  let fx = satinFx(90, 2, 1, [0.0, 0, 0])
+  let doc = docOfFx(@[pxLayer("wht", 1, 1, 8, 4, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 5, 9)
+  let img = renderDocument(doc)
+  check img.getPixel(2, 1) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(2, 2) == Rgba(r: 64, g: 64, b: 64, a: 255)
+  check img.getPixel(2, 3) == Rgba(r: 191, g: 191, b: 191, a: 255)
+  check img.getPixel(2, 4) == Rgba(r: 255, g: 255, b: 255, a: 255)
+
+test "inverted satin complements the plain one":
+  let fx = satinFx(90, 2, 0, [0.0, 0, 0], invert = true)
+  let doc = docOfFx(@[pxLayer("wht", 1, 1, 8, 4, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 5, 9)
+  let img = renderDocument(doc)
+  check img.getPixel(2, 1) == Rgba(r: 255, g: 255, b: 255, a: 255)
+  check img.getPixel(2, 3) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(2, 4) == Rgba(r: 0, g: 0, b: 0, a: 255)
+  check img.getPixel(2, 6) == Rgba(r: 255, g: 255, b: 255, a: 255)
+
+test "disabled satin paints nothing":
+  let fx = satinFx(90, 2, 0, [0.0, 0, 0], enabled = false)
+  let doc = docOfFx(@[pxLayer("wht", 1, 1, 8, 4, 255, 255, 255,
+    extra = @[("lfx2", fx)])], 5, 9)
+  check renderDocument(doc).getPixel(2, 1) ==
+    Rgba(r: 255, g: 255, b: 255, a: 255)
