@@ -83,7 +83,26 @@ type
       strokeColor*: array[3, float32] ## 0..255 RGB (`Clr `, black when absent)
       strokeGradient*: bool ## `Grad` paint present; gradient strokes stay unpainted
       strokePattern*: bool ## `Ptrn` paint present; pattern strokes stay unpainted
-    of ekBevelEmboss, ekUnknown:
+    of ekBevelEmboss:
+      bevelStyle*: string ## `bvlS`: "OtrB", "Embs", "PlEb", "strokeEmboss", else inner
+      bevelTechnique*: string ## `bvlT`: "PrBL" chisel hard, "Slmt" chisel soft, else smooth
+      bevelDepth*: float32 ## `srgR` fraction, default 1
+      bevelUp*: bool ## `bvlD` != "Out ", default true
+      bevelSize*: float32 ## `blur` px, default 5
+      bevelSoften*: float32 ## `Sftn` px, default 0
+      bevelAngle*: float32 ## `lagl`, default 120
+      bevelAltitude*: float32 ## `Lald` degrees, default 30
+      bevelUseGlobalLight*: bool ## `uglg`; stored angle is used directly
+      bevelGlossCustom*: bool ## `TrnS` present; non-linear gloss stays unpainted
+      bevelHasContour*: bool ## `useShape`; shape contour stays unpainted
+      bevelHasTexture*: bool ## `useTexture`; texture stays unpainted
+      bevelHighlightBlend*: string
+      bevelHighlightOpacity*: float32
+      bevelHighlightColor*: array[3, float32] ## white when absent
+      bevelShadowBlend*: string
+      bevelShadowOpacity*: float32
+      bevelShadowColor*: array[3, float32] ## black when absent
+    of ekUnknown:
       discard
 
 const
@@ -239,6 +258,52 @@ proc parseOne(key: string, d: Descriptor): Option[Effect] =
       patAngle: numOf(d, "Angl", 0.0),
       patLink: d.getBool("Algn", true),
       patPhaseX: phx, patPhaseY: phy))
+  of ekBevelEmboss:
+    proc rgbOf(d: Descriptor, key: string,
+        default: array[3, float32]): array[3, float32] =
+      let cd = d.getDescriptor(key)
+      if cd.isSome and cd.get().classId.asString() == "RGBC":
+        let cc = cd.get()
+        return [cc.getDouble("Rd  ", float64(default[0])).float32,
+          cc.getDouble("Grn ", float64(default[1])).float32,
+          cc.getDouble("Bl  ", float64(default[2])).float32]
+      default
+    proc commonOfKey(d: Descriptor, blendKey, opKey, defBlend: string,
+        defOp: float32): tuple[blend: string, op: float32] =
+      let m = d.get(blendKey)
+      let b =
+        if m.isSome and m.get().kind == vEnumerated: m.get().valueId.asString()
+        else: defBlend
+      (b, numOf(d, opKey, defOp * 100.0f32) / 100.0f32)
+    let st = d.get("bvlS")
+    let styleId =
+      if st.isSome and st.get().kind == vEnumerated: st.get().valueId.asString()
+      else: ""
+    let tq = d.get("bvlT")
+    let techId =
+      if tq.isSome and tq.get().kind == vEnumerated: tq.get().valueId.asString()
+      else: ""
+    let dr = d.get("bvlD")
+    let (hiBlend, hiOp) = commonOfKey(d, "hglM", "hglO", "Scrn", 0.75f32)
+    let (shBlend, shOp) = commonOfKey(d, "sdwM", "sdwO", "Mltp", 0.75f32)
+    some(Effect(raw: d, key: key, kind: k, common: c,
+      bevelStyle: styleId, bevelTechnique: techId,
+      bevelDepth: numOf(d, "srgR", 100.0) / 100.0f32,
+      bevelUp: dr.isNone or
+        not (dr.get().kind == vEnumerated and dr.get().valueId.asString() == "Out "),
+      bevelSize: numOf(d, "blur", 5.0),
+      bevelSoften: numOf(d, "Sftn", 0.0),
+      bevelAngle: numOf(d, "lagl", numOf(d, "Angl", 120.0)),
+      bevelAltitude: numOf(d, "Lald", 30.0),
+      bevelUseGlobalLight: d.getBool("uglg",
+        d.getBool("useGlobalAngle", true)),
+      bevelGlossCustom: d.getDescriptor("TrnS").isSome,
+      bevelHasContour: d.getBool("useShape", false),
+      bevelHasTexture: d.getBool("useTexture", false),
+      bevelHighlightBlend: hiBlend, bevelHighlightOpacity: hiOp,
+      bevelHighlightColor: rgbOf(d, "hglC", [255.0f32, 255.0f32, 255.0f32]),
+      bevelShadowBlend: shBlend, bevelShadowOpacity: shOp,
+      bevelShadowColor: rgbOf(d, "sdwC", [0.0f32, 0.0f32, 0.0f32])))
   of ekGradientOverlay:
     var stops: seq[tuple[pos: float32, r, g, b: float32]] = @[]
     var ostop: seq[tuple[pos: float32, op: float32]] = @[]

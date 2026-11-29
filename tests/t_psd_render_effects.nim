@@ -865,3 +865,81 @@ test "disabled pattern overlay paints nothing":
     extra = @[("lfx2", fx)])], 2, 1)
   check renderDocument(doc).getPixel(0, 0) ==
     Rgba(r: 255, g: 255, b: 255, a: 255)
+
+# --- bevel ---------------------------------------------------------------------
+
+proc bevelFx(angle, altitude, size, depthPct: float64, up = true,
+    style = "", technique = "", hiOp = 100.0, shOp = 100.0,
+    enabled = true): seq[byte] =
+  var eb = newDescriptor("ebbl")
+  discard eb.add("enab", boolValue(enabled))
+  if style.len > 0:
+    discard eb.add("bvlS", enumValue("bvlS", style))
+  if technique.len > 0:
+    discard eb.add("bvlT", enumValue("bvlT", technique))
+  discard eb.add("srgR", unitFloatValue("#Prc", depthPct * 100.0))
+  if not up:
+    discard eb.add("bvlD", enumValue("bvlD", "Out "))
+  discard eb.add("blur", doubleValue(size))
+  discard eb.add("lagl", doubleValue(angle))
+  discard eb.add("Lald", doubleValue(altitude))
+  discard eb.add("hglM", enumValue("BlnM", "Scrn"))
+  discard eb.add("hglO", unitFloatValue("#Prc", hiOp))
+  discard eb.add("sdwM", enumValue("BlnM", "Mltp"))
+  discard eb.add("sdwO", unitFloatValue("#Prc", shOp))
+  var top = newDescriptor("null")
+  discard top.add("ebbl", descriptorValue(eb))
+  var w = initWriter()
+  w.putU32(0)
+  w.putU32(16)
+  w.writeDescriptorBody(top)
+  let s = w.toString()
+  spanBytes(Span(src: newStringSource(s), start: 0, stop: s.len))
+
+test "smooth inner bevel lights the top and shadows the bottom":
+  let fx = bevelFx(90, 30, 3, 1)
+  let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
+    extra = @[("lfx2", fx)])], 9, 7)
+  let img = renderDocument(doc)
+  check img.getPixel(4, 2) == Rgba(r: 195, g: 195, b: 195, a: 255)
+  check img.getPixel(4, 3) == Rgba(r: 128, g: 128, b: 128, a: 255)
+  check img.getPixel(4, 4) == Rgba(r: 32, g: 32, b: 32, a: 255)
+  check img.getPixel(1, 2) == Rgba(r: 152, g: 152, b: 152, a: 255)
+  check img.getPixel(4, 0).a == 0
+
+test "down bevel flips the shading":
+  let fx = bevelFx(90, 30, 3, 1, up = false)
+  let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
+    extra = @[("lfx2", fx)])], 9, 7)
+  let img = renderDocument(doc)
+  check img.getPixel(4, 2) == Rgba(r: 32, g: 32, b: 32, a: 255)
+  check img.getPixel(4, 4) == Rgba(r: 195, g: 195, b: 195, a: 255)
+
+test "default opacity shades softly":
+  let fx = bevelFx(90, 30, 3, 1, hiOp = 75, shOp = 75)
+  let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
+    extra = @[("lfx2", fx)])], 9, 7)
+  let img = renderDocument(doc)
+  check img.getPixel(4, 2) == Rgba(r: 178, g: 178, b: 178, a: 255)
+  check img.getPixel(4, 4) == Rgba(r: 56, g: 56, b: 56, a: 255)
+
+test "chisel technique stays unpainted":
+  let fx = bevelFx(90, 30, 3, 1, technique = "PrBL")
+  let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
+    extra = @[("lfx2", fx)])], 9, 7)
+  check renderDocument(doc).getPixel(4, 2) ==
+    Rgba(r: 128, g: 128, b: 128, a: 255)
+
+test "outer style stays unpainted":
+  let fx = bevelFx(90, 30, 3, 1, style = "OtrB")
+  let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
+    extra = @[("lfx2", fx)])], 9, 7)
+  check renderDocument(doc).getPixel(4, 2) ==
+    Rgba(r: 128, g: 128, b: 128, a: 255)
+
+test "disabled bevel paints nothing":
+  let fx = bevelFx(90, 30, 3, 1, enabled = false)
+  let doc = docOfFx(@[pxLayer("gry", 2, 1, 5, 8, 128, 128, 128,
+    extra = @[("lfx2", fx)])], 9, 7)
+  check renderDocument(doc).getPixel(4, 2) ==
+    Rgba(r: 128, g: 128, b: 128, a: 255)

@@ -385,6 +385,70 @@ suite "effects: lfx2 descriptor":
     check e.patLink
     check e.patPhaseX == 0.0f32
 
+  test "bevel parses style technique and paint":
+    var eb = newDescriptor("ebbl")
+    discard eb.add("enab", boolValue(true))
+    discard eb.add("bvlS", enumValue("bvlS", "OtrB"))
+    discard eb.add("bvlT", enumValue("bvlT", "PrBL"))
+    discard eb.add("srgR", unitFloatValue("#Prc", 200.0))
+    discard eb.add("bvlD", enumValue("bvlD", "Out "))
+    discard eb.add("blur", doubleValue(10.0))
+    discard eb.add("Sftn", doubleValue(2.0))
+    discard eb.add("lagl", unitFloatValue("#Ang", 90.0))
+    discard eb.add("Lald", unitFloatValue("#Ang", 45.0))
+    discard eb.add("uglg", boolValue(false))
+    discard eb.add("useShape", boolValue(true))
+    discard eb.add("useTexture", boolValue(true))
+    discard eb.add("hglM", enumValue("BlnM", "Nrml"))
+    discard eb.add("hglO", unitFloatValue("#Prc", 50.0))
+    var hc = newDescriptor("RGBC")
+    discard hc.add("Rd  ", doubleValue(1.0))
+    discard hc.add("Grn ", doubleValue(2.0))
+    discard hc.add("Bl  ", doubleValue(3.0))
+    discard eb.add("hglC", descriptorValue(hc))
+    var d = newDescriptor("null")
+    discard d.add("ebbl", descriptorValue(eb))
+    let e = parseLfx2(lfx2Payload(d)).get().effects[0]
+    check e.kind == ekBevelEmboss
+    check e.bevelStyle == "OtrB"
+    check e.bevelTechnique == "PrBL"
+    check abs(e.bevelDepth - 2.0f32) < 1e-6
+    check not e.bevelUp
+    check e.bevelSize == 10.0f32
+    check e.bevelSoften == 2.0f32
+    check e.bevelAngle == 90.0f32
+    check e.bevelAltitude == 45.0f32
+    check not e.bevelUseGlobalLight
+    check e.bevelHasContour
+    check e.bevelHasTexture
+    check e.bevelHighlightBlend == "Nrml"
+    check abs(e.bevelHighlightOpacity - 0.5f32) < 1e-6
+    check e.bevelHighlightColor == [1.0f32, 2.0f32, 3.0f32]
+    check e.bevelShadowBlend == "Mltp"
+    check abs(e.bevelShadowOpacity - 0.75f32) < 1e-6
+    check e.bevelShadowColor == [0.0f32, 0.0f32, 0.0f32]
+
+  test "bevel defaults to a smooth inner bevel":
+    var eb = newDescriptor("ebbl")
+    discard eb.add("enab", boolValue(true))
+    var d = newDescriptor("null")
+    discard d.add("ebbl", descriptorValue(eb))
+    let e = parseLfx2(lfx2Payload(d)).get().effects[0]
+    check e.bevelStyle == ""
+    check e.bevelTechnique == ""
+    check e.bevelDepth == 1.0f32
+    check e.bevelUp
+    check e.bevelSize == 5.0f32
+    check e.bevelSoften == 0.0f32
+    check e.bevelAngle == 120.0f32
+    check e.bevelAltitude == 30.0f32
+    check e.bevelUseGlobalLight
+    check not e.bevelGlossCustom
+    check not e.bevelHasContour
+    check not e.bevelHasTexture
+    check e.bevelHighlightBlend == "Scrn"
+    check e.bevelShadowBlend == "Mltp"
+
   test "short payload stays none, not a crash":
     check parseLfx2(Span(src: newStringSource("\x00\x01"),
       start: 0, stop: 2)).isNone

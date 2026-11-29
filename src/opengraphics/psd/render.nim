@@ -2271,6 +2271,122 @@ proc applySatin*(doc: Document, index: int, li: var LayerImage,
         px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
         li.img.setPixel(x - int(r.left), y - int(r.top), px)
 
+proc applyBevels*(doc: Document, index: int, li: var LayerImage,
+    canvas: ImageBuf) =
+  ## Shade one layer's pixels with its enabled smooth inner bevels, first
+  ## listed on top. The shape blurred to a height map (plus a Soften blur),
+  ## lit by the stored angle/altitude, splits into Screen highlight and
+  ## Multiply shadow maps painted in that order. Chisel techniques, outer
+  ## and emboss styles, gloss contours, shape contours and texture stay
+  ## unpainted, as do custom contours elsewhere.
+  let layer = doc.layers()[index]
+  let fx = effectsOf(layer)
+  if fx.isNone or not fx.get().master: return
+  if li.img.isEmpty(): return
+  let r = layer.rect
+  let mask = if layer.layerMask().isSome or layer.hasVectorMask:
+               initMaskSampler(doc, index)
+             else: MaskSampler()
+  let effects = fx.get().effects
+  for i in countdown(effects.high, 0):
+    let e = effects[i]
+    if e.kind != ekBevelEmboss or not e.common.enabled: continue
+    if e.bevelStyle in ["OtrB", "Embs", "PlEb", "strokeEmboss"]: continue
+    if e.bevelTechnique in ["PrBL", "Slmt"]: continue
+    if e.bevelGlossCustom or e.bevelHasContour or e.bevelHasTexture: continue
+    let size = max(float64(e.bevelSize), 1.0)
+    let depthSigned = float64(e.bevelDepth) * size *
+      (if e.bevelUp: 1.0 else: -1.0)
+    let blurR = tentKernelNim(size).radius
+    let softenR =
+      if float64(e.bevelSoften) >= 1.0: tentKernelNim(float64(e.bevelSoften)).radius
+      else: 0
+    let m = blurR + softenR + 2
+    let x0 = max(int(r.left) - m, 0)
+    let y0 = max(int(r.top) - m, 0)
+    let x1 = min(int(r.right) + m, canvas.width)
+    let y1 = min(int(r.bottom) + m, canvas.height)
+    if x1 <= x0 or y1 <= y0: continue
+    let pw = x1 - x0
+    let ph = y1 - y0
+    var height = newSeq[float64](pw * ph)
+    for y in y0 ..< y1:
+      for x in x0 ..< x1:
+        if x < int(r.left) or x >= int(r.right) or y < int(r.top) or
+            y >= int(r.bottom):
+          continue
+        let a = int(li.img.getPixel(x - int(r.left), y - int(r.top)).a)
+        var mv = 255
+        if mask.present: mv = mask.sampleAt(x, y)
+        height[(y - y0) * pw + (x - x0)] =
+          float64(a) * float64(mv) / (255.0 * 255.0)
+    blurPlaneNim(height, pw, ph, size)
+    if float64(e.bevelSoften) >= 1.0:
+      blurPlaneNim(height, pw, ph, float64(e.bevelSoften))
+    let aa = float64(e.bevelAngle) * PI / 180.0
+    let ae = float64(e.bevelAltitude) * PI / 180.0
+    let (sa, ca) = (sin(aa), cos(aa))
+    let (se, ce) = (sin(ae), cos(ae))
+    let lvx = ca * ce
+    let lvy = -sa * ce
+    let hiMode = effectBlendModeFromKey(e.bevelHighlightBlend)
+    let shMode = effectBlendModeFromKey(e.bevelShadowBlend)
+    let hiOp01 = float64(e.bevelHighlightOpacity)
+    let shOp01 = float64(e.bevelShadowOpacity)
+    let hr = uint8(clamp(int(round(float64(e.bevelHighlightColor[0]))), 0, 255))
+    let hg = uint8(clamp(int(round(float64(e.bevelHighlightColor[1]))), 0, 255))
+    let hb = uint8(clamp(int(round(float64(e.bevelHighlightColor[2]))), 0, 255))
+    let sr = uint8(clamp(int(round(float64(e.bevelShadowColor[0]))), 0, 255))
+    let sg = uint8(clamp(int(round(float64(e.bevelShadowColor[1]))), 0, 255))
+    let sb = uint8(clamp(int(round(float64(e.bevelShadowColor[2]))), 0, 255))
+    for y in y0 ..< y1:
+      for x in x0 ..< x1:
+        if x < int(r.left) or x >= int(r.right) or y < int(r.top) or
+            y >= int(r.bottom):
+          continue
+        let k = (y - y0) * pw + (x - x0)
+        let region = height[k]
+        var px = li.img.getPixel(x - int(r.left), y - int(r.top))
+        if px.a == 0: continue
+        let hx1 =
+          if x + 1 < x1: height[k + 1] else: 0.0
+        let hx0 =
+          if x - 1 >= x0: height[k - 1] else: 0.0
+        let hy1 =
+          if y + 1 < y1: height[k + pw] else: 0.0
+        let hy0 =
+          if y - 1 >= y0: height[k - pw] else: 0.0
+        let gx = (hx1 - hx0) * 0.5 * depthSigned
+        let gy = (hy1 - hy0) * 0.5 * depthSigned
+        let nl = sqrt(gx * gx + gy * gy + 1.0)
+        let shade = (-gx * lvx + -gy * lvy + se) / nl
+        let kk = shade - se
+        let hi =
+          if kk > 0.0: kk / max(1.0 - se, 1e-3) else: 0.0
+        let sh =
+          if kk > 0.0: 0.0 else: -kk / max(se, 1e-3)
+        if hi > 0.0 and hiOp01 > 0.0:
+          let op = clamp(int(round(hi * region * hiOp01 * 255.0)), 0, 255)
+          if op > 0:
+            if hiMode == bmDissolve and not dissolveKeeps(x, y, op):
+              discard
+            else:
+              let bl = blendRgb(hiMode, Rgba(r: hr, g: hg, b: hb, a: 255), px)
+              px.r = uint8(int(px.r) + (int(bl.r) - int(px.r)) * op div 255)
+              px.g = uint8(int(px.g) + (int(bl.g) - int(px.g)) * op div 255)
+              px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
+        if sh > 0.0 and shOp01 > 0.0:
+          let op = clamp(int(round(sh * region * shOp01 * 255.0)), 0, 255)
+          if op > 0:
+            if shMode == bmDissolve and not dissolveKeeps(x, y, op):
+              discard
+            else:
+              let bl = blendRgb(shMode, Rgba(r: sr, g: sg, b: sb, a: 255), px)
+              px.r = uint8(int(px.r) + (int(bl.r) - int(px.r)) * op div 255)
+              px.g = uint8(int(px.g) + (int(bl.g) - int(px.g)) * op div 255)
+              px.b = uint8(int(px.b) + (int(bl.b) - int(px.b)) * op div 255)
+        li.img.setPixel(x - int(r.left), y - int(r.top), px)
+
 proc applyInnerGlows*(doc: Document, index: int, li: var LayerImage,
     canvas: ImageBuf) =
   ## Tint one layer's pixels with its enabled inner glows, first listed on
@@ -2581,6 +2697,7 @@ proc renderSiblings(doc: Document, nodes: seq[LayerNode], canvas: var ImageBuf,
       applySatin(doc, idx, li, canvas)
       applyInnerGlows(doc, idx, li, canvas)
       applyInnerShadows(doc, idx, li, canvas)
+      applyBevels(doc, idx, li, canvas)
       applyDropShadows(doc, idx, li, canvas, groupOpacity, base)
       applyOuterGlows(doc, idx, li, canvas, groupOpacity, base)
       blendLayerOnto(doc, idx, li, canvas, groupOpacity, base)
