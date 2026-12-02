@@ -340,3 +340,71 @@ proc filterChannelPlane*(ch: FilterChannel, w, h, depth: int,
     else: none(string)
   except PsdError:
     none(string)
+proc placedIdOfLayer*(layer: LayerRecord): Option[string] =
+  ## The smart object's instance id (`placed` text in `SoLd`/`SoLE`),
+  ## which keys its `FEid`/`FXid` filter cache. `none` when absent.
+  for key in ["SoLd", "SoLE"]:
+    let b = layer.getBlock(key)
+    if b.isNone: continue
+    if b.get().data.len < 8: continue
+    try:
+      let vd = parseVersionedDescriptor(b.get().data.slice(8, b.get().data.len))
+      let p = vd.descriptor.getText("placed")
+      if p.len > 0: return some(p)
+    except PsdError:
+      continue
+  none(string)
+
+proc filterSourcePixels*(item: FilterCacheItem):
+    Option[tuple[w, h: int, px: seq[array[4, uint8]]]] =
+  ## Unfiltered placed pixels at 8-bit RGBA over the item rect: colour
+  ## from slots 0..2 (slot 0 alone reads as gray), alpha from the last
+  ## written slot past the colour ones, opaque without one. Other depths
+  ## and channel counts stay undecoded.
+  if item.depth != 8: return none(tuple[w, h: int, px: seq[array[4, uint8]]])
+  let w = int(item.rect.right - item.rect.left)
+  let h = int(item.rect.bottom - item.rect.top)
+  if w <= 0 or h <= 0: return none(tuple[w, h: int, px: seq[array[4, uint8]]])
+  var planes: seq[string] = @[]
+  for i in 0 ..< 3:
+    if i < item.channels.len and item.channels[i].written:
+      let pl = filterChannelPlane(item.channels[i], w, h, 8)
+      if pl.isNone: return none(tuple[w, h: int, px: seq[array[4, uint8]]])
+      planes.add(pl.get())
+  if planes.len notin [1, 3]: return none(tuple[w, h: int, px: seq[array[4, uint8]]])
+  var alpha = newString(w * h)
+  for i in 0 ..< w * h: alpha[i] = '\xFF'
+  let ai = item.channels.high
+  if ai >= planes.len and ai < item.channels.len and
+      item.channels[ai].written:
+    let ap = filterChannelPlane(item.channels[ai], w, h, 8)
+    if ap.isNone: return none(tuple[w, h: int, px: seq[array[4, uint8]]])
+    alpha = ap.get()
+  var px = newSeq[array[4, uint8]](w * h)
+  for i in 0 ..< w * h:
+    let g0 = uint8(ord(planes[0][i]))
+    if planes.len == 1:
+      px[i] = [g0, g0, g0, uint8(ord(alpha[i]))]
+    else:
+      px[i] = [g0, uint8(ord(planes[1][i])), uint8(ord(planes[2][i])),
+        uint8(ord(alpha[i]))]
+  some((w: w, h: h, px: px))
+
+proc filterMaskPixels*(item: FilterCacheItem):
+    Option[tuple[rect: Rect, w, h: int, px: seq[uint8]]] =
+  ## The item's filter mask as 8-bit coverage over its own rect. `none`
+  ## without a mask or outside 8-bit.
+  if item.mask.isNone or item.depth != 8:
+    return none(tuple[rect: Rect, w, h: int, px: seq[uint8]])
+  let m = item.mask.get()
+  let w = int(m.rect.right - m.rect.left)
+  let h = int(m.rect.bottom - m.rect.top)
+  if w <= 0 or h <= 0: return none(tuple[rect: Rect, w, h: int, px: seq[uint8]])
+  let ch = FilterChannel(written: true, compression: m.compression,
+    data: m.data)
+  let pl = filterChannelPlane(ch, w, h, 8)
+  if pl.isNone: return none(tuple[rect: Rect, w, h: int, px: seq[uint8]])
+  var px = newSeq[uint8](w * h)
+  for i in 0 ..< w * h: px[i] = uint8(ord(pl.get()[i]))
+  some((rect: m.rect, w: w, h: h, px: px))
+

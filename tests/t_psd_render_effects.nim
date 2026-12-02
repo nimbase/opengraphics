@@ -1152,3 +1152,146 @@ test "missing pattern stroke paints nothing":
   let doc = docWithPattern(@[pxLayer("blk", 3, 3, 4, 4, 0, 0, 0,
     extra = @[("lfx2", fx)])], 7, 7)
   check renderDocument(doc).getPixel(1, 3).a == 0
+
+# --- smart filter mask -----------------------------------------------------------
+
+proc soldPayload(placed: string, filters: seq[Descriptor],
+    maskEnable = true): seq[byte] =
+  var inner = newDescriptor("filterFXStyle")
+  discard inner.add("enab", boolValue(true))
+  discard inner.add("filterMaskEnable", boolValue(maskEnable))
+  var items: seq[Value] = @[]
+  for f in filters: items.add(descriptorValue(f))
+  discard inner.add("filterFXList", listValue(items))
+  var top = newDescriptor("null")
+  discard top.add("Idnt", textValue("uuid-9"))
+  discard top.add("placed", textValue(placed))
+  discard top.add("filterFX", descriptorValue(inner))
+  var w = initWriter()
+  w.putStr4("soLD")
+  w.putU32(4)
+  w.putU32(16)
+  w.writeDescriptorBody(top)
+  let s = w.toString()
+  spanBytes(Span(src: newStringSource(s), start: 0, stop: s.len))
+
+proc smartFilterItem(name, cls: string): Descriptor =
+  var d = newDescriptor("filterFX")
+  discard d.add("Nm  ", textValue(name))
+  discard d.add("enab", boolValue(true))
+  var bo = newDescriptor("null")
+  discard bo.add("Md  ", enumValue("BlnM", "Nrml"))
+  discard bo.add("Opct", unitFloatValue("#Prc", 100.0))
+  discard d.add("blendOptions", descriptorValue(bo))
+  var fl = newDescriptor(cls)
+  discard fl.add("Rds ", doubleValue(3.0))
+  discard d.add("Fltr", descriptorValue(fl))
+  d
+
+proc feidChannel(comp: int, data: string): string =
+  var w = initWriter()
+  w.putU32(1)
+  var body = initWriter()
+  body.putU16(uint16(comp))
+  body.put(data)
+  let s = body.toString()
+  w.putU64(uint64(s.len))
+  w.put(s)
+  w.toString()
+
+proc feidAbsent(): string =
+  var w = initWriter()
+  w.putU32(0)
+  w.toString()
+
+proc feidPayload(uuid: string, top, left, bottom, right: int32,
+    channels: seq[string], mask = "", maskRect = [0'i32, 0, 0, 0]): seq[byte] =
+  var inner = initWriter()
+  inner.putU8(uint8(uuid.len))
+  inner.put(uuid)
+  if ((1 + uuid.len) and 1) == 1: inner.putU8(0)
+  inner.putU32(1)
+  var body = initWriter()
+  body.putI32(top)
+  body.putI32(left)
+  body.putI32(bottom)
+  body.putI32(right)
+  body.putU32(8)
+  body.putU32(uint32(max(0, channels.len - 2)))
+  for c in channels: body.put(c)
+  let bs = body.toString()
+  inner.putU64(uint64(bs.len))
+  inner.put(bs)
+  if mask.len > 0:
+    inner.putU8(1)
+    inner.putI32(maskRect[0])
+    inner.putI32(maskRect[1])
+    inner.putI32(maskRect[2])
+    inner.putI32(maskRect[3])
+    var mb = initWriter()
+    mb.putU16(0)
+    mb.put(mask)
+    let ms = mb.toString()
+    inner.putU64(uint64(ms.len))
+    inner.put(ms)
+  else:
+    inner.putU8(0)
+  let s = inner.toString()
+  var w = initWriter()
+  w.putU32(1)
+  w.putU32(0)
+  w.putU32(uint32(s.len))
+  w.put(s)
+  let r = w.toString()
+  result = newSeq[byte](r.len)
+  for i, c in r: result[i] = byte(c)
+
+proc docWithFeid(specs: seq[TestLayerSpec], w, h: int,
+    feid: seq[byte]): Document =
+  var doc = docOfFx(specs, w, h)
+  doc.file.globalBlocks.add(newTaggedBlock("FEid",
+    cast[string](feid)))
+  doc
+
+test "filter mask mixes unfiltered back":
+  # Stored red (as if filtered); unfiltered blue; mask hides the left pixel.
+  let sold = soldPayload("p-1", @[smartFilterItem("Gaussian Blur...", "GsnB")])
+  let feid = feidPayload("p-1", 0, 0, 1, 2,
+    @[feidChannel(0, "\x00\x00"), feidChannel(0, "\x00\x00"),
+      feidChannel(0, "\xFF\xFF")],
+    mask = "\x00\xFF", maskRect = [0'i32, 0, 1, 2])
+  let doc = docWithFeid(@[pxLayer("red", 0, 0, 1, 2, 255, 0, 0,
+    extra = @[("SoLd", sold)])], 2, 1, feid)
+  let img = renderDocument(doc)
+  check img.getPixel(0, 0) == Rgba(r: 0, g: 0, b: 255, a: 255)
+  check img.getPixel(1, 0) == Rgba(r: 255, g: 0, b: 0, a: 255)
+
+test "all-white mask leaves pixels alone":
+  let sold = soldPayload("p-1", @[smartFilterItem("Gaussian Blur...", "GsnB")])
+  let feid = feidPayload("p-1", 0, 0, 1, 2,
+    @[feidChannel(0, "\x00\x00"), feidChannel(0, "\x00\x00"),
+      feidChannel(0, "\xFF\xFF")],
+    mask = "\xFF\xFF", maskRect = [0'i32, 0, 1, 2])
+  let doc = docWithFeid(@[pxLayer("red", 0, 0, 1, 2, 255, 0, 0,
+    extra = @[("SoLd", sold)])], 2, 1, feid)
+  check renderDocument(doc).getPixel(0, 0) ==
+    Rgba(r: 255, g: 0, b: 0, a: 255)
+
+test "disabled mask leaves pixels alone":
+  let sold = soldPayload("p-1", @[smartFilterItem("Gaussian Blur...", "GsnB")],
+    maskEnable = false)
+  let feid = feidPayload("p-1", 0, 0, 1, 2,
+    @[feidChannel(0, "\x00\x00"), feidChannel(0, "\x00\x00"),
+      feidChannel(0, "\xFF\xFF")],
+    mask = "\x00\xFF", maskRect = [0'i32, 0, 1, 2])
+  let doc = docWithFeid(@[pxLayer("red", 0, 0, 1, 2, 255, 0, 0,
+    extra = @[("SoLd", sold)])], 2, 1, feid)
+  check renderDocument(doc).getPixel(0, 0) ==
+    Rgba(r: 255, g: 0, b: 0, a: 255)
+
+test "missing cache leaves pixels alone":
+  let sold = soldPayload("p-9", @[smartFilterItem("Gaussian Blur...", "GsnB")])
+  let doc = docOfFx(@[pxLayer("red", 0, 0, 1, 2, 255, 0, 0,
+    extra = @[("SoLd", sold)])], 2, 1)
+  check renderDocument(doc).getPixel(0, 0) ==
+    Rgba(r: 255, g: 0, b: 0, a: 255)

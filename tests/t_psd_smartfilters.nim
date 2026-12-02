@@ -6,15 +6,19 @@ import std/options
 import std/unittest
 import ../src/opengraphics/psd
 
-proc stackPayload(filters: openArray[Descriptor]): Span =
+proc stackPayload(filters: openArray[Descriptor], placed = "",
+    maskEnable = true): Span =
   var inner = newDescriptor("filterFXStyle")
   discard inner.add("enab", boolValue(true))
+  discard inner.add("filterMaskEnable", boolValue(maskEnable))
   var items: seq[Value] = @[]
   for f in filters:
     items.add(descriptorValue(f))
   discard inner.add("filterFXList", listValue(items))
   var top = newDescriptor("null")
   discard top.add("Idnt", textValue("uuid-1"))
+  if placed.len > 0:
+    discard top.add("placed", textValue(placed))
   discard top.add("filterFX", descriptorValue(inner))
   var w = initWriter()
   w.putStr4("soLD")
@@ -277,3 +281,53 @@ suite "smartfilters: filter cache planes":
     check it.isSome
     check it.get().channels.len == 0
     check it.get().mask.isNone
+
+  test "placed id reads from SoLd":
+    let data = stackPayload([filterItem("Gaussian Blur...", "GsnB")],
+      placed = "p-9")
+    var rec = LayerRecord()
+    rec.blocks = @[newTaggedBlock("SoLd", data.clone)]
+    check placedIdOfLayer(rec) == some("p-9")
+
+  test "placed id missing without the key":
+    let data = stackPayload([filterItem("Gaussian Blur...", "GsnB")])
+    var rec = LayerRecord()
+    rec.blocks = @[newTaggedBlock("SoLd", data.clone)]
+    check placedIdOfLayer(rec).isNone
+    var bare = LayerRecord()
+    check placedIdOfLayer(bare).isNone
+
+  test "unfiltered source decodes rgb and alpha":
+    let data = cachePayloadFull("tile-1", 0, 0, 1, 2, 8, 1,
+      @[cacheChannel(true, 0, "\x01\x02"),
+        cacheChannel(true, 0, "\x03\x04"),
+        cacheChannel(true, 0, "\x05\x06")])
+    let it = parseFilterCache(spanOf(data))
+    check it.isSome
+    let src = filterSourcePixels(it.get())
+    check src.isSome
+    check src.get().w == 2
+    check src.get().px[0] == [1u8, 3u8, 5u8, 255u8]
+    check src.get().px[1] == [2u8, 4u8, 6u8, 255u8]
+
+  test "gray source replicates its channel":
+    let data = cachePayloadFull("tile-g", 0, 0, 1, 2, 8, 0,
+      @[cacheChannel(true, 0, "\x09\x0A"), cacheChannel(false, 0, "")])
+    let it = parseFilterCache(spanOf(data))
+    check it.isSome
+    let src = filterSourcePixels(it.get())
+    check src.isSome
+    check src.get().px[0] == [9u8, 9u8, 9u8, 255u8]
+    check src.get().px[1] == [10u8, 10u8, 10u8, 255u8]
+
+  test "mask pixels decode over their rect":
+    let data = cachePayloadFull("tile-m", 0, 0, 1, 2, 8, 0,
+      @[cacheChannel(true, 0, "\x00\x00"), cacheChannel(false, 0, "")],
+      maskRect = some([0'i32, 1, 1, 2]), maskComp = 0, maskData = "\x7F")
+    let it = parseFilterCache(spanOf(data))
+    check it.isSome
+    let m = filterMaskPixels(it.get())
+    check m.isSome
+    check m.get().w == 1
+    check m.get().px == @[127u8]
+    check filterMaskPixels(it.get()).get().rect.left == 1'i32

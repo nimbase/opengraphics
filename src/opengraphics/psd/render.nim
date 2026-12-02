@@ -50,6 +50,7 @@ import ./patterns
 import ./pixels
 import ./path
 import ./raster
+import ./smartfilters
 import ./tagged
 
 type
@@ -3176,6 +3177,64 @@ proc applyStrokes*(doc: Document, index: int, li: LayerImage,
         compositeOver(dp, src, smode, o, 255)
         canvas.setPixel(x, y, dp)
 
+proc applyFilterMask*(doc: Document, index: int, li: var LayerImage) =
+  ## Mix a smart layer's stored (filtered) pixels with its unfiltered
+  ## `FEid` source through the filter mask: masked pixels hide the stack's
+  ## filters. White shows the stored pixels, black the unfiltered ones;
+  ## outside the mask rect the mask is white, outside the item rect there
+  ## is nothing to mix. A disabled stack shows the unfiltered source
+  ## outright; a disabled or all-white mask leaves the pixels alone.
+  let layer = doc.layers()[index]
+  let stack = filtersOfLayer(layer)
+  if stack.isNone or stack.get().filters.len == 0: return
+  if not stack.get().maskEnabled: return
+  let placed = placedIdOfLayer(layer)
+  if placed.isNone: return
+  let item = placedFilterCache(doc.file.globalBlocks, placed.get())
+  if item.isNone: return
+  let src = filterSourcePixels(item.get())
+  if src.isNone: return
+  let s = src.get()
+  let msk = filterMaskPixels(item.get())
+  if msk.isNone: return
+  let m = msk.get()
+  var allWhite = true
+  for v in m.px:
+    if v != 255u8:
+      allWhite = false
+      break
+  if allWhite: return
+  var stackOn = stack.get().enabled
+  if stackOn:
+    stackOn = false
+    for f in stack.get().filters:
+      if f.visible:
+        stackOn = true
+        break
+  let r = layer.rect
+  let ir = item.get().rect
+  for y in 0 ..< li.img.height:
+    for x in 0 ..< li.img.width:
+      let dx = int(r.left) + x
+      let dy = int(r.top) + y
+      var mv = 255
+      if not stackOn:
+        mv = 0
+      elif dx >= int(m.rect.left) and dx < int(m.rect.right) and
+          dy >= int(m.rect.top) and dy < int(m.rect.bottom):
+        mv = int(m.px[(dy - int(m.rect.top)) * m.w + (dx - int(m.rect.left))])
+      if mv == 255: continue
+      if dx < int(ir.left) or dx >= int(ir.right) or
+          dy < int(ir.top) or dy >= int(ir.bottom):
+        continue
+      let u = s.px[(dy - int(ir.top)) * s.w + (dx - int(ir.left))]
+      var px = li.img.getPixel(x, y)
+      px.r = uint8(int(u[0]) + (int(px.r) - int(u[0])) * mv div 255)
+      px.g = uint8(int(u[1]) + (int(px.g) - int(u[1])) * mv div 255)
+      px.b = uint8(int(u[2]) + (int(px.b) - int(u[2])) * mv div 255)
+      px.a = uint8(int(u[3]) + (int(px.a) - int(u[3])) * mv div 255)
+      li.img.setPixel(x, y, px)
+
 proc groupIsIsolated(l: LayerRecord): bool =
   ## Whether a group's children are composited as a unit rather than blended
   ## straight into the backdrop beneath the group.
@@ -3228,6 +3287,7 @@ proc renderSiblings(doc: Document, nodes: seq[LayerNode], canvas: var ImageBuf,
         applyAdjustmentLayer(doc, idx, canvas, groupOpacity, base)
         continue
       var li = doc.layerImage(idx)
+      applyFilterMask(doc, idx, li)
       applyPatternOverlays(doc, idx, li)
       applyGradientOverlays(doc, idx, li)
       applyColorOverlays(doc, idx, li)

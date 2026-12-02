@@ -200,9 +200,9 @@ compositor catching up with the model, plus write-side authoring.
   modern, curves, exposure, channel mixer, black & white, photo filter,
   gradient map, color balance, selective color, hue/saturation, vibrance;
   color lookup stays transparent, its profile payload carries no table)
-- [ ] Smart-filter stacks evaluated (params are parsed; `FEid`/`FXid`
-  items decoded to planes + mask — stored pixels already carry the
-  filters, so evaluation needs the unfiltered source and mask mixing)
+- [ ] Smart-filter stacks evaluated (filter masks mix the unfiltered
+  source back; per-filter evaluation still open — stored pixels already
+  carry the filters)
 - [ ] Gradient/pattern fills regenerated from descriptors
 - [ ] Knockout (`knko` is parsed, not applied) and a bitmap-1 polarity oracle
   against Photoshop-written bytes
