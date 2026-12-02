@@ -160,12 +160,14 @@ proc parseFilterStack*(d: Descriptor): Option[FilterStack] =
 proc filtersOfLayer*(layer: LayerRecord): Option[FilterStack] =
   ## The layer's smart-filter stack, from `SoLd`/`SoLE`'s descriptor.
   ## `none` when absent or unreadable; `PlLd` layers predate filters.
+  ## Trailing bytes after the descriptor are tolerated: the block carries
+  ## more than the descriptor.
   for key in ["SoLd", "SoLE"]:
     let b = layer.getBlock(key)
     if b.isNone: continue
     if b.get().data.len < 8: continue
     try:
-      let vd = parseVersionedDescriptor(b.get().data.slice(8, b.get().data.len))
+      let vd = parseBlockDescriptor(b.get().data, PlacedBlockPrefixLen)
       let st = parseFilterStack(vd.descriptor)
       if st.isSome: return st
     except PsdError:
@@ -343,12 +345,14 @@ proc filterChannelPlane*(ch: FilterChannel, w, h, depth: int,
 proc placedIdOfLayer*(layer: LayerRecord): Option[string] =
   ## The smart object's instance id (`placed` text in `SoLd`/`SoLE`),
   ## which keys its `FEid`/`FXid` filter cache. `none` when absent.
+  ## Trailing bytes after the descriptor are tolerated, as in
+  ## `filtersOfLayer`.
   for key in ["SoLd", "SoLE"]:
     let b = layer.getBlock(key)
     if b.isNone: continue
     if b.get().data.len < 8: continue
     try:
-      let vd = parseVersionedDescriptor(b.get().data.slice(8, b.get().data.len))
+      let vd = parseBlockDescriptor(b.get().data, PlacedBlockPrefixLen)
       let p = vd.descriptor.getText("placed")
       if p.len > 0: return some(p)
     except PsdError:

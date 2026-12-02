@@ -297,6 +297,16 @@ suite "smartfilters: filter cache planes":
     var bare = LayerRecord()
     check placedIdOfLayer(bare).isNone
 
+  test "trailing bytes after the descriptor are tolerated":
+    # Real SoLd blocks carry more after the descriptor (04.psd leaves 1-3
+    # bytes); the stack and placed id still read.
+    let data = stackPayload([filterItem("Gaussian Blur...", "GsnB")],
+      placed = "p-9")
+    var rec = LayerRecord()
+    rec.blocks = @[newTaggedBlock("SoLd", data.clone & "\x00\x01\x02")]
+    check filtersOfLayer(rec).isSome
+    check placedIdOfLayer(rec) == some("p-9")
+
   test "unfiltered source decodes rgb and alpha":
     let data = cachePayloadFull("tile-1", 0, 0, 1, 2, 8, 1,
       @[cacheChannel(true, 0, "\x01\x02"),
