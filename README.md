@@ -236,7 +236,11 @@ See `plans/psd-roadmap.md` for the PSD status and its deliberate limitations.
 `audits/` holds dated audits: measurements taken against real files, what they
 prove, and where they were wrong. `audits/psd-fidelity-2026-10-05.md` records
 how closely the compositor matches Photoshop and why a single match percentage is
-the wrong thing to track.
+the wrong thing to track. `audits/psd-fidelity-2026-12-02.md` repeats the
+measurement on a real-world file: most of the gap is the documented
+W3C-vs-Photoshop SoftLight split plus text layers, with the residual
+attributed as far as it goes and the `SoLd` trailing-bytes parse fix it
+required.
 
 ### References
 - https://github.com/TheNicker/libpsd
